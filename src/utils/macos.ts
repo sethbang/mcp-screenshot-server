@@ -19,7 +19,7 @@ export interface CommandExecutor {
 /** Default executor backed by Node's child_process.execFile. */
 const defaultExecutor: CommandExecutor = {
   execFile: async (command: string, args: string[], opts?: { signal?: AbortSignal }) => {
-    const { stdout } = await execFileAsync(command, args, { ...opts, encoding: 'utf8' });
+    const { stdout } = await execFileAsync(command, args, opts);
     return { stdout };
   },
 };
