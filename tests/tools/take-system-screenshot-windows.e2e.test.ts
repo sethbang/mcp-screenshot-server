@@ -7,8 +7,9 @@
  * Skipped on non-Windows platforms.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { makeCtx } from '../helpers/ctx.js';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -19,12 +20,14 @@ import { join } from 'node:path';
 let dir: string;
 
 // Mock only config to point at the test directory
-vi.mock('../../src/config/runtime.js', () => ({
+vi.mock('../../src/config/runtime.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/runtime.js')>()),
   get defaultOutDir() { return dir; },
   ensureDefaultDirectory: vi.fn(),
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   get ALLOWED_OUTPUT_DIRS() { return [dir]; },
 }));
 
@@ -95,7 +98,7 @@ afterAll(async () => {
 describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', () => {
   it('captures fullscreen and produces a valid PNG', async () => {
     const dest = join(dir, 'win-fullscreen.png');
-    const result = await capturedHandler({ mode: 'fullscreen', outputPath: dest });
+    const result = await capturedHandler({ mode: 'fullscreen', outputPath: dest }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('System screenshot saved');
@@ -108,7 +111,7 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
       mode: 'region',
       region: { x: 0, y: 0, width: 120, height: 80 },
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     const png = expectPng(dest);
@@ -119,7 +122,7 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
 
   it('writes JPEG when format is jpg', async () => {
     const dest = join(dir, 'win-fullscreen.jpg');
-    const result = await capturedHandler({ mode: 'fullscreen', format: 'jpg', outputPath: dest });
+    const result = await capturedHandler({ mode: 'fullscreen', format: 'jpg', outputPath: dest }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     // JPEG SOI marker: FF D8 FF
@@ -130,7 +133,7 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
     const result = await capturedHandler({
       mode: 'fullscreen',
       outputPath: join(dir, '..', '..', 'mcp-e2e-traversal.png'),
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Output path validation failed');
@@ -183,7 +186,7 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
 
     it('finds a window whose title contains wildcard characters, matched literally', async () => {
       const dest = join(dir, 'win-window.png');
-      const result = await capturedHandler({ mode: 'window', windowName: title, outputPath: dest });
+      const result = await capturedHandler({ mode: 'window', windowName: title, outputPath: dest }, makeCtx().ctx);
 
       expect(result.isError).toBeUndefined();
       expectPng(dest);
@@ -195,7 +198,7 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
         mode: 'window',
         windowName: title.toUpperCase(),
         outputPath: dest,
-      });
+      }, makeCtx().ctx);
 
       expect(result.isError).toBeUndefined();
       expectPng(dest);
@@ -207,7 +210,7 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
         mode: 'window',
         windowName: 'mcp-e2e *',
         outputPath: join(dir, 'win-window-wildcard.png'),
-      });
+      }, makeCtx().ctx);
 
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('Window not found');
@@ -218,8 +221,11 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
     it('control: the payload does execute under the old quote-doubling escape', async () => {
       // Proves the payloads below are real exploits on this PowerShell, so their
       // markers staying absent means the fix works, not that the payload is inert.
+      // Same shape as the output-path test: the payload is a directory component.
+      // The $(...) runs while PowerShell builds the string, before WriteAllText
+      // fails on the missing directory.
       const { payload, marker } = injection('control');
-      const path = join(dir, `ctrl${RIGHT_SINGLE}+${payload}+${RIGHT_SINGLE}.txt`);
+      const path = join(dir, `ctrl${RIGHT_SINGLE}+${payload}+${RIGHT_SINGLE}`, 'x.txt');
       const oldEscaped = path.replace(/'/g, "''"); // the removed escapePath()
       await runPowerShell(`[System.IO.File]::WriteAllText('${oldEscaped}', 'x')`).catch(() => {});
 
@@ -228,12 +234,17 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
 
     it('saves to the literal outputPath without executing it', async () => {
       const { payload, marker } = injection('output-path');
-      const dest = join(dir, `x${RIGHT_SINGLE}+${payload}+${LEFT_SINGLE}.png`);
+      // The payload must sit in a DIRECTORY name: the tool captures to a generated
+      // temp file (tempPathFor keeps only the directory and extension), so only the
+      // directory part of outputPath reaches SS_OUTPUT_PATH and PowerShell.
+      const sub = join(dir, `x${RIGHT_SINGLE}+${payload}+${LEFT_SINGLE}`);
+      await mkdir(sub);
+      const dest = join(sub, 'x.png');
       const result = await capturedHandler({
         mode: 'region',
         region: { x: 0, y: 0, width: 10, height: 10 },
         outputPath: dest,
-      });
+      }, makeCtx().ctx);
 
       expect(existsSync(marker)).toBe(false);
       expect(result.isError).toBeUndefined();
@@ -246,7 +257,7 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
         mode: 'window',
         windowName: `zz${RIGHT_SINGLE}+${payload}+${RIGHT_SINGLE}`,
         outputPath: join(dir, 'win-injection-window.png'),
-      });
+      }, makeCtx().ctx);
 
       expect(existsSync(marker)).toBe(false);
       expect(result.isError).toBe(true);

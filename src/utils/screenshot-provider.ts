@@ -11,10 +11,18 @@ export const execFileAsync = promisify(execFile);
 
 export interface CaptureOptions {
   outputPath: string;
+  /** Image format to write. The system tool always sets it; absent means PNG. */
   format?: 'png' | 'jpg';
   includeCursor?: boolean;
   delay?: number;
   display?: number;
+  /**
+   * Aborts the capture: kills the capture child process and any pending delay
+   * (and, on Linux, the xdotool lookups). Not covered: the macOS window-by-name
+   * lookup (`swift`), which runs to completion; the capture after it then
+   * starts already aborted and is killed at once.
+   */
+  signal?: AbortSignal;
 }
 
 export interface WindowTarget {
@@ -114,8 +122,23 @@ export async function commandExists(cmd: string): Promise<boolean> {
 }
 
 /**
- * Sleep for a given number of seconds (for delay support).
+ * Sleep for a given number of seconds (for delay support). Rejects with the
+ * signal's reason if the signal aborts (or is already aborted), clearing the timer.
  */
-export function sleep(seconds: number): Promise<void> {
-  return new Promise(resolve => setTimeout(resolve, seconds * 1000));
+export function sleep(seconds: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason);
+      return;
+    }
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(signal!.reason);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, seconds * 1000);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }

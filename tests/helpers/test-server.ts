@@ -36,6 +36,11 @@ export function createTestServer(): Promise<TestServer> {
       } else if (url === '/tall-page.html') {
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end(`<html><body><div style="height:5000px;background:linear-gradient(red,blue)">Tall</div></body></html>`);
+      } else if (url === '/tall-4000.html') {
+        // Exactly 1280 x 4000 CSS px at a 1280-wide viewport: aspect 3.125, well over the 1.5 inline cap.
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><body style="margin:0"><div style="width:1280px;height:4000px;background:linear-gradient(#fff,#36c)">
+          <h1 style="margin:0;padding:24px;font:48px sans-serif">Top of the tall page</h1></div></body></html>`);
       } else if (url === '/popup.html') {
         // Opens a popup on load. Without popup blocking this both issues an
         // unvalidated request and wedges page.screenshot() indefinitely.
@@ -52,12 +57,27 @@ export function createTestServer(): Promise<TestServer> {
       } else if (url.startsWith('/popup-target')) {
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end('<html><body>Popup</body></html>');
+      } else if (url.startsWith('/slow')) {
+        // Never responds: holds a navigation open until the client gives up.
+        // close() drops the socket.
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.write('<html><body>Loading');
       } else if (url === '/redirect-ok') {
         res.writeHead(302, { Location: '/simple.html' });
         res.end();
       } else if (url === '/redirect-evil') {
         res.writeHead(302, { Location: 'http://169.254.169.254/' });
         res.end();
+      } else if (url === '/js-nav-private') {
+        // Client-side navigation to a blocked address, while the page parses.
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><body>JS nav<script>location.href = 'http://10.0.0.1/';</script></body></html>`);
+      } else if (url === '/js-nav-private-late') {
+        // The same, after load (inside the networkidle0 wait).
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><body>JS nav late<script>
+          addEventListener('load', () => setTimeout(() => { location.href = 'http://10.0.0.1/'; }, 100));
+        </script></body></html>`);
       } else if (url === '/redirect-private') {
         res.writeHead(302, { Location: 'http://10.0.0.1/' });
         res.end();
@@ -77,7 +97,11 @@ export function createTestServer(): Promise<TestServer> {
       resolve({
         url: `http://127.0.0.1:${addr.port}`,
         requests,
-        close: () => new Promise<void>((res, rej) => server.close(err => err ? rej(err) : res())),
+        close: () => new Promise<void>((res, rej) => {
+          server.close(err => err ? rej(err) : res());
+          // Drop held-open sockets (e.g. /slow) so close() can finish.
+          server.closeAllConnections();
+        }),
       });
     });
   });

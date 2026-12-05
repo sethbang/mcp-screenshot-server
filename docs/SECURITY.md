@@ -11,6 +11,7 @@ The server accepts instructions from an AI assistant (via MCP) to capture screen
 3. **Command Injection** — Attacker injects shell commands via tool parameters
 4. **Path Traversal** — Attacker writes screenshots outside allowed directories
 5. **Denial of Service** — Attacker exhausts server resources through concurrent heavy operations
+6. **Disclosure to the model provider** — Inline images send capture contents to the model, so what may be inlined must not be under the model's control
 
 ---
 
@@ -83,14 +84,15 @@ Puppeteer's request interception validates every navigation request — main-fra
 - The original validated URL passes through without re-validation
 - Any other navigation target is validated through the full [`validateUrl()`](../src/validators/url.ts) pipeline
 - Blocked navigations are aborted with `blockedbyclient`
-- Sub-resource requests (images, scripts, CSS) are allowed through — they don't pose the same SSRF risk as navigation redirects
+- A blocked **main-frame** navigation also fails the call (`URL validation failed: navigation to <url> blocked: <reason>`) and nothing is committed. A blocked **iframe** is only aborted (left blank) and the capture proceeds, deliberately, so ad-blocking DNS (0.0.0.0) on third-party frames does not fail the capture. A navigation whose validation throws is aborted with `failed` and treated the same way.
+- Sub-resource requests (images, scripts, CSS, `fetch()`) are allowed through unvalidated, because blocking them would break most pages. This is a real gap, not a lesser risk: see [Residual Risk](#residual-risk) and [Inline Images](#inline-images)
 
-**Connected-address check.** `--host-resolver-rules` is fixed at launch and pins only the original hostname, so Chromium resolves redirect and iframe hostnames itself, *after* the Node-side check. A rebinding DNS server can answer Node with a public address and Chromium with an internal one. To catch this, the tool inspects the address Chromium actually connected to (`HTTPResponse.remoteAddress()`) for every navigation response, including each redirect hop, and checks it against the same policy. If any is blocked, no screenshot is returned: the capture fails before the screenshot is taken, and a file written while a late navigation was in flight is deleted.
+**Connected-address check.** `--host-resolver-rules` is fixed at launch and pins only the original hostname, so Chromium resolves redirect and iframe hostnames itself, *after* the Node-side check. A rebinding DNS server can answer Node with a public address and Chromium with an internal one. To catch this, the tool inspects the address Chromium actually connected to (`HTTPResponse.remoteAddress()`) for every navigation response, including each redirect hop, and checks it against the same policy. If any is blocked, no screenshot is returned: the capture fails before the screenshot is taken, and a capture written while a late navigation was in flight stays in its temp file, which is removed without ever being committed to the requested path (see [SEC-004](#sec-004-path-traversal-prevention)). A main-frame navigation started by page script to a blocked address is aborted by the interceptor and fails the call, and so does any capture whose page ends on `chrome-error://` (including an HTTP error with an empty body), rather than saving Chrome's error page.
 
 ### Residual Risk
 
 - **Blind requests still go out.** The connected-address check runs on the *response*. A rebinding redirect or iframe hostname still causes Chromium to send one request to the internal address; its content never reaches the caller, but any side effect of that GET on the internal service has already happened. Closing this fully would need Chromium to stop resolving names itself (e.g. routing all traffic through a validating proxy), which this server does not do.
-- **Sub-resources are not checked.** Images, scripts, stylesheets and `fetch()` calls are neither validated nor pinned, so a page can load (and render, e.g. as an `<img>`) content from internal hosts. Chromium's own Private Network Access restrictions are the only control here.
+- **Sub-resources are not checked.** Images, scripts, stylesheets and `fetch()` calls are neither validated nor pinned, so a page can load (and render, e.g. as an `<img>`) content from internal hosts. Do not rely on Chromium's Private Network Access restrictions: headless Chromium was seen loading a private-address image from a public page. With inline images on (the default for web captures), that rendered content reaches the model provider; see [Inline Images](#inline-images).
 - **Network-specific NAT64 prefixes.** Only the well-known `64:ff9b::/96` prefix is unwrapped. An operator-assigned NAT64 prefix inside `2000::/3` looks like ordinary global unicast, so on such a network an AAAA record that embeds an internal IPv4 address is not detected.
 - **Proxies hide the real destination.** When Chromium sends traffic through a proxy (OS proxy settings, which Chromium honors on macOS and Windows, or a `--proxy-server` flag), `remoteAddress()` reports the proxy, not the origin server. The connected-address check then validates the proxy instead of the site. A proxy on a private address (common for corporate proxies, e.g. `10.x.x.x`) makes every navigation look blocked, so every `take_screenshot` call fails. Behind a proxy, the check gives no rebinding protection either: the proxy resolves hostnames itself.
 - **Responses without a remote address** (served from cache, a service worker, or a non-network scheme) cannot be checked. Each capture uses a fresh browser profile, so there is no cache or service worker from a previous run.
@@ -112,7 +114,7 @@ Platform-specific protections:
 
 ## SEC-004: Path Traversal Prevention
 
-**File:** [`src/validators/path.ts`](../src/validators/path.ts)
+**Files:** [`src/validators/path.ts`](../src/validators/path.ts), [`src/utils/output-file.ts`](../src/utils/output-file.ts)
 
 ### Symlink Resolution
 
@@ -128,10 +130,11 @@ The validator uses `fs.realpath()` to resolve symlinks **before** checking direc
 
 After symlink resolution, the real path must fall within one of:
 
-- `~/Desktop/Screenshots` (default)
+- the default output directory: `~/Documents/screenshots`, or `SCREENSHOT_OUTPUT_DIR` relative to `~`
+- `~/Desktop/Screenshots` (the original default)
 - `~/Downloads`
 - `~/Documents`
-- `/tmp`
+- the system temp directory, `os.tmpdir()` (on macOS the per-user `$TMPDIR`, so `/tmp/...` is rejected there)
 
 Allowed directories themselves are also resolved via `realpath()` for consistent comparison.
 
@@ -139,6 +142,17 @@ Allowed directories themselves are also resolved via `realpath()` for consistent
 
 - **Null byte injection** — Paths containing `\x00` or `%00` are rejected
 - **Relative paths** — Resolved against the default output directory, not the current working directory
+- **Directories** — An `outputPath` that is an existing directory (an allowed root, a subdirectory, `.`, `..`, or a symlink to a directory), or that ends in `/` or `\` (even if it does not exist), is rejected with `outputPath is a directory; give a file name`. A directory outside the allowed roots still gets the allowlist error, so existence outside the roots is not revealed. As defence in depth, `tempPathFor`/`commitOutput` refuse any name whose directory differs from the destination's.
+
+### Temp File and Exclusive Commit
+
+No backend writes to the requested path. Each capture is written to a random `_shot-<hex>` temp file in the validated directory, with the destination's extension for web captures (Puppeteer infers the format from it) and the effective format's extension (`.png` or `.jpg`) for system captures. Only a successful, unblocked, uncancelled capture is committed:
+
+- The commit copies the temp file with `COPYFILE_EXCL`, which fails with `EEXIST` if anything already exists at the destination. On `EEXIST` it tries `name-1.ext`, `name-2.ext` and so on, up to 1000, and then fails.
+- **No overwrite.** An existing file is never replaced. The result reports the path actually used, plus `requestedPath` when a rename happened.
+- **Dangling symlinks.** `COPYFILE_EXCL` does not follow a symlink at the destination, so a symlink planted at the requested name, even a dangling one pointing outside the allowed directories, counts as taken and the file is saved under the next free name instead.
+- Because directories are rejected (see above), the temp file and every candidate name are in the validated directory.
+- The temp file is always unlinked in `finally`, so a failed, blocked, timed-out or cancelled capture leaves no final file.
 
 ---
 
@@ -153,9 +167,11 @@ Each Puppeteer browser instance spawns a Chromium process consuming 100–500 MB
 - The semaphore permit is always released in a `finally` block, and the browser is closed **before** the permit is released to avoid briefly exceeding the limit
 - **Overall deadline.** Some Puppeteer calls (notably `page.screenshot()`) have no timeout of their own, and a page can wedge them indefinitely. Each `take_screenshot` call therefore races against a hard **120 s** deadline ([`SCREENSHOT_DEADLINE_MS`](../src/config/index.ts)). It sits above the 90 s that the per-step limits can add up to (navigation 30 s, `waitForSelector` 30 s, `waitForTimeout` up to 30 s), so it only fires when something is actually stuck. When it fires, the Chromium process is SIGKILLed rather than closed gracefully, and the permit is released. If the deadline fires while `puppeteer.launch()` is still pending, the browser is killed as soon as launch returns.
 - **Close fallback.** A graceful `browser.close()` that takes longer than 5 s is abandoned and the process is SIGKILLed, so a hung close cannot hold the permit either.
-- An ESLint rule prevents accidental creation of additional `Semaphore` instances outside of [`src/config/runtime.ts`](../src/config/runtime.ts)
+- **Inline image work.** Building the inline copy decodes the full capture with `sharp`, which can be memory-heavy for a large full-page capture. A second singleton, `inlineSemaphore`, allows **2** concurrent jobs ([`MAX_CONCURRENT_INLINE`](../src/config/index.ts)), again with `tryAcquire()`: when both permits are taken, the inline copy is skipped with reason `busy` and the saved file is still returned. Each job has a **10 s** timeout ([`INLINE_TIMEOUT_MS`](../src/config/index.ts)); on timeout the call returns without the image (reason `timed out`), and the permit is released only when the native work actually finishes, so a wedged job keeps counting against the limit. The inline step runs after the browser is closed and its permit released, so it never holds a Chromium slot.
+- **Cancellation.** A client cancel kills Chromium (or the native capture process) as soon as it can. A pending `puppeteer.launch()` is awaited first and the browser killed when it returns, so a tight cancel loop cannot start Chromium processes beyond the limit.
+- An ESLint rule prevents accidental creation of additional `Semaphore` instances outside of [`src/config/runtime.ts`](../src/config/runtime.ts); `runtime.ts` holds exactly two (`puppeteerSemaphore` and `inlineSemaphore`)
 
-The `take_system_screenshot` tool does **not** use a semaphore because native screenshot tools are lightweight (< 100 ms, < 10 MB) across all platforms.
+The `take_system_screenshot` capture does **not** use a semaphore because native screenshot tools are lightweight (< 100 ms, < 10 MB) across all platforms.
 
 ---
 
@@ -170,6 +186,30 @@ Puppeteer launches Chromium with `--disable-popup-blocking` by default. That let
 - An integration test covers `window.open()`, an anchor click, a form submit and an iframe-originated popup. It asserts that no popup request reaches the server, that the call returns promptly and that the permit is released.
 
 **Residual risk:** the `targetcreated` close is a fallback only. It runs after the popup target exists, so the popup's first request may already have been sent. The popup blocker is the control that actually stops popup requests.
+
+---
+
+## Inline Images
+
+**Files:** [`src/config/index.ts`](../src/config/index.ts), [`src/utils/inline-image.ts`](../src/utils/inline-image.ts)
+
+Since 1.6.0 a result can carry a downscaled JPEG copy of the capture as an MCP image block. The client passes it to the model, so its contents go to the model provider. `SCREENSHOT_INLINE` decides which captures are inlined:
+
+| Value | Inlined |
+|-------|---------|
+| `web` (default; also when unset, empty or whitespace) | `take_screenshot` only |
+| `all` | Also `take_system_screenshot`, which **sends the contents of your desktop to the model provider** |
+| `none` | Nothing; results carry the file path only |
+
+An unrecognised value acts as `none`, with one warning on stderr, so a typo fails towards disclosing less.
+
+**Environment only.** `SCREENSHOT_INLINE` is read once from the server's environment and is never a tool parameter. The model therefore cannot opt itself into seeing the desktop, even when a prompt injection asks it to.
+
+**Why system captures default to path-only.** A desktop capture can show anything on screen: other applications, messages, credentials, documents. A web capture shows a page the model asked for by URL. The default inlines only the latter; seeing the desktop needs an explicit `all` from whoever configures the server.
+
+**Web captures and the LAN.** Only navigations are SSRF-validated (SEC-001); images and other subresources are not. A hostile public page can embed `<img src="http://192.168.1.1/...">`, and the rendered result lands in the capture. With the default `web` policy, that capture is now sent to the model provider. Pages served through `ALLOW_LOCAL` are inlined too. **On sensitive networks, set `SCREENSHOT_INLINE=none`.**
+
+Inlining never weakens the saved-file guarantees: it runs only after the file is committed, it never throws, and any failure is reported in `structuredContent.inline.reason` while the file stays saved. Resource limits are under [SEC-005](#sec-005-denial-of-service-protection).
 
 ---
 

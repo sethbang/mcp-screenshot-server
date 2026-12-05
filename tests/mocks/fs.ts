@@ -1,6 +1,15 @@
 import type { FileSystem } from '../../src/validators/path.js';
 
-export function createMockFs(pathMappings: Map<string, string | Error>): FileSystem {
+/**
+ * In-memory FileSystem. `pathMappings` drives realpath (a missing key is
+ * ENOENT); `directories` lists the real paths that stat reports as a
+ * directory. Any other path stats as a regular file.
+ */
+export function createMockFs(
+  pathMappings: Map<string, string | Error>,
+  directories: Iterable<string> = [],
+): FileSystem {
+  const dirs = new Set(directories);
   return {
     async realpath(path) {
       const result = pathMappings.get(path);
@@ -11,7 +20,10 @@ export function createMockFs(pathMappings: Map<string, string | Error>): FileSys
         throw err;
       }
       return result;
-    }
+    },
+    async stat(path) {
+      return { isDirectory: () => dirs.has(path) };
+    },
   };
 }
 

@@ -6,6 +6,7 @@
  * Skipped on non-Linux platforms.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { makeCtx } from '../helpers/ctx.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
@@ -13,12 +14,14 @@ import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
 let tmp: TempTestDir;
 
 // Mock only config to point at test directories
-vi.mock('../../src/config/runtime.js', () => ({
+vi.mock('../../src/config/runtime.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/runtime.js')>()),
   get defaultOutDir() { return tmp.allowed; },
   ensureDefaultDirectory: vi.fn(),
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   get ALLOWED_OUTPUT_DIRS() { return [tmp.allowed, '/tmp']; },
 }));
 
@@ -63,7 +66,7 @@ describe.skipIf(!isLinux)('take_system_screenshot — Linux real capture', () =>
     const result = await capturedHandler({
       mode: 'fullscreen',
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('System screenshot saved');
@@ -83,7 +86,7 @@ describe.skipIf(!isLinux)('take_system_screenshot — Linux real capture', () =>
       mode: 'region',
       region: { x: 0, y: 0, width: 100, height: 100 },
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(existsSync(dest)).toBe(true);
@@ -94,7 +97,7 @@ describe.skipIf(!isLinux)('take_system_screenshot — Linux real capture', () =>
     const result = await capturedHandler({
       mode: 'fullscreen',
       outputPath: `${tmp.allowed}/../../etc/test.png`,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Output path validation failed');

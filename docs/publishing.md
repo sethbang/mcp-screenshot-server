@@ -98,50 +98,71 @@ curl "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.set
 
 ### Step 7: Commit, tag, and push
 
+Stage the release files by name, so untracked local files are never swept in:
+
 ```bash
-git add -A
+git add package.json package-lock.json server.json CHANGELOG.md
 git commit -m "v1.0.0: Initial release"
 git tag v1.0.0
 git push origin main --tags
 ```
 
+(This was the one-off first release. `main` is now protected, so later releases go through a pull request; see below.)
+
 ---
 
 ## Future Releases (Automated)
 
-After initial setup, all future releases are fully automated via the [`.github/workflows/publish-mcp.yml`](../.github/workflows/publish-mcp.yml) workflow. Push a version tag and it handles the rest.
+After initial setup, publishing is automated by the [`.github/workflows/publish-mcp.yml`](../.github/workflows/publish-mcp.yml) workflow. Pushing a `v*` tag publishes to npm and the MCP Registry and creates the GitHub Release.
 
 ### How the workflow works
 
 The workflow triggers on `v*` tags and:
 
-1. Checks out code
+1. Checks out the tagged commit
 2. Sets up Node.js 24 (npm 11.5.1+ required for trusted publishing)
 3. Runs `npm ci` → `npm test` → `npm run build`
-4. **Publishes to npm via OIDC** — npm CLI auto-detects the GitHub Actions OIDC environment, no `NPM_TOKEN` needed
-5. Installs `mcp-publisher` CLI
-6. **Authenticates to MCP Registry via OIDC** — `mcp-publisher login github-oidc`
-7. Updates `server.json` version from the git tag
-8. Publishes to MCP Registry
+4. **Publishes to npm via OIDC** with `--provenance`. npm CLI auto-detects the GitHub Actions OIDC environment, no `NPM_TOKEN` needed. Skipped if that version is already on npm, so the job can be re-run
+5. Waits up to 5 minutes for npm to serve the new version (the MCP Registry checks that it exists)
+6. Installs `mcp-publisher` CLI
+7. **Authenticates to MCP Registry via OIDC** — `mcp-publisher login github-oidc`
+8. Sets the `server.json` versions from the git tag, in the runner's copy only (nothing is committed back)
+9. Publishes to MCP Registry
+10. **Creates the GitHub Release** `vX.Y.Z`, with notes taken from the `## [X.Y.Z]` section of `CHANGELOG.md` at the tagged commit. Skipped if the release already exists
 
 ### Release process
 
+`main` is protected, so the version bump goes through a pull request, and the tag is created afterwards on the merged commit.
+
 ```bash
-# 1. Update version in package.json and server.json
-npm version patch  # or minor/major — updates package.json and creates git tag
+# 1. On a branch, bump the version without tagging
+git switch -c release/vX.Y.Z
+npm version X.Y.Z --no-git-tag-version   # updates package.json and package-lock.json only
 
-# 2. Update CHANGELOG.md with the new version's changes
+# 2. Edit by hand: both "version" fields in server.json, and a
+#    "## [X.Y.Z] - YYYY-MM-DD" section in CHANGELOG.md (the release notes come from it)
 
-# 3. Commit & push
-git add -A
-git commit --amend --no-edit  # amend onto the npm version commit
-git push origin main --tags
+# 3. Commit by explicit path and open a PR
+git add package.json package-lock.json server.json CHANGELOG.md
+git commit -m "chore: release vX.Y.Z"
+git push -u origin release/vX.Y.Z
+gh pr create --fill
 ```
 
-The `npm version` command automatically:
-- Updates `version` in `package.json`
-- Creates a `vX.Y.Z` git tag
-- The GitHub Actions workflow triggers on the tag push
+4. Wait for the required CI checks, then merge the PR.
+5. Tag the merged commit on `main` and push the tag:
+
+```bash
+git switch main && git pull
+git tag vX.Y.Z <main-commit-sha>
+git push origin vX.Y.Z
+```
+
+The tag push starts the workflow, which publishes to npm, publishes to the MCP Registry and creates the GitHub Release, in that order.
+
+Notes:
+- `npm version` does not touch `server.json`. Keep it in step by hand; the workflow overwrites its versions from the tag at publish time, but the committed file should match.
+- If you rebase-merge, the commit SHAs on `main` differ from the PR branch. Always tag the commit as it appears on `main`, so the tagged tree includes the CHANGELOG entry.
 
 ### No secrets required
 

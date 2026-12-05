@@ -5,18 +5,25 @@
  * are produced. Skipped on non-macOS platforms.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { makeCtx } from '../helpers/ctx.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
+import { connectBuiltServer } from '../helpers/built-server.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 let tmp: TempTestDir;
 
 // Mock only config to point at test directories
-vi.mock('../../src/config/runtime.js', () => ({
+vi.mock('../../src/config/runtime.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/runtime.js')>()),
   get defaultOutDir() { return tmp.allowed; },
   ensureDefaultDirectory: vi.fn(),
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   get ALLOWED_OUTPUT_DIRS() { return [tmp.allowed, '/tmp']; },
 }));
 
@@ -37,7 +44,9 @@ import { McpServer } from '@modelcontextprotocol/server';
 const isMacOS = process.platform === 'darwin';
 
 beforeAll(async () => {
-  tmp = await createTempTestDir();
+  // createTempTestDir() makes symlinks, which Windows refuses without
+  // Developer Mode; only the macOS in-process tests use it.
+  if (isMacOS) tmp = await createTempTestDir();
   const mcpServer = new McpServer({ name: 'test', version: '1.0.0' } as any);
   registerTakeSystemScreenshot(mcpServer);
 });
@@ -52,7 +61,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
     const result = await capturedHandler({
       mode: 'fullscreen',
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('System screenshot saved');
@@ -72,7 +81,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
       mode: 'region',
       region: { x: 0, y: 0, width: 100, height: 100 },
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(existsSync(dest)).toBe(true);
@@ -85,7 +94,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
       mode: 'fullscreen',
       format: 'jpg',
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(existsSync(dest)).toBe(true);
@@ -101,7 +110,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
     const result = await capturedHandler({
       mode: 'fullscreen',
       outputPath: `${tmp.allowed}/../../etc/test.png`,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Output path validation failed');
@@ -116,4 +125,47 @@ describe.skipIf(!isMacOS)('MacOSProvider.isAvailable — real check', () => {
     expect(provider.platform).toBe('macOS');
     expect(await provider.isAvailable()).toBe(true);
   });
+});
+
+// Runs wherever a real capture works: macOS, Windows (CI desktop session) and
+// Linux with a display (the Docker job's Xvfb).
+const canCapture = process.platform === 'darwin' || process.platform === 'win32'
+  || (process.platform === 'linux' && !!(process.env.DISPLAY || process.env.WAYLAND_DISPLAY));
+
+describe.skipIf(!canCapture)('take_system_screenshot inline policy — built server, real sharp', () => {
+  type Block = { type: string; text?: string; data?: string; mimeType?: string };
+  // Plain temp dir (no symlinks) so this also runs on Windows.
+  let outDir: string;
+  beforeAll(async () => { outDir = await mkdtemp(join(tmpdir(), 'mcp-inline-e2e-')); });
+  afterAll(async () => { await rm(outDir, { recursive: true, force: true }); });
+
+  async function capture(env: Record<string, string | undefined>, name: string) {
+    const client = await connectBuiltServer(env);
+    try {
+      return await client.callTool({
+        name: 'take_system_screenshot',
+        arguments: { mode: 'region', region: { x: 0, y: 0, width: 400, height: 300 }, outputPath: join(outDir, `${name}.png`) },
+      });
+    } finally {
+      await client.close();
+    }
+  }
+
+  it('system screenshot with SCREENSHOT_INLINE=all returns an image; default does not', async () => {
+    const all = await capture({ SCREENSHOT_INLINE: 'all' }, 'inline-all');
+    expect(all.isError).toBeUndefined();
+    const allContent = all.content as Block[];
+    const allSc = all.structuredContent as Record<string, any>;
+    expect(allContent[0].text).toBe(`System screenshot saved: ${allSc.path}`);
+    expect(allContent[1].type).toBe('image');
+    expect(allContent[1].mimeType).toBe('image/jpeg');
+    expect([...Buffer.from(allContent[1].data!, 'base64').subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+    expect(allSc.inline).toMatchObject({ included: true });
+
+    const def = await capture({ SCREENSHOT_INLINE: undefined }, 'inline-default');
+    expect(def.isError).toBeUndefined();
+    const defContent = def.content as Block[];
+    expect(defContent.some(b => b.type === 'image')).toBe(false);
+    expect((def.structuredContent as Record<string, any>).inline).toEqual({ included: false, reason: 'disabled' });
+  }, 60_000);
 });

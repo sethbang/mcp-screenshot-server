@@ -1,27 +1,64 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { makeCtx } from '../helpers/ctx.js';
 
 // ── Mock dependencies ──────────────────────────────────────────────────────
+
+// Inline policy is a module constant; the getter lets each test pick one.
+const { inlineState, mockBuildInlineImage } = vi.hoisted(() => ({
+  inlineState: { policy: 'web' as 'web' | 'all' | 'none' },
+  mockBuildInlineImage: vi.fn(),
+}));
 
 vi.mock('../../src/config/runtime.js', () => ({
   defaultOutDir: '/home/user/Desktop/Screenshots',
   ensureDefaultDirectory: vi.fn(),
+  inlineSemaphore: {},
+}));
+
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
+  get INLINE_POLICY() { return inlineState.policy; },
+}));
+
+// Unit tests never load real sharp: buildInlineImage is replaced, the pure
+// inlineEnabledFor is the real one.
+vi.mock('../../src/utils/inline-image.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/utils/inline-image.js')>()),
+  buildInlineImage: (...args: unknown[]) => mockBuildInlineImage(...args),
 }));
 
 vi.mock('../../src/validators/path.js', () => ({
   validateOutputPath: vi.fn(),
 }));
 
-vi.mock('../../src/utils/helpers.js', () => ({
+vi.mock('../../src/utils/helpers.js', async (importActual) => ({
   ok: (text: string) => ({ content: [{ type: 'text', text }] }),
   err: (text: string) => ({ content: [{ type: 'text', text }], isError: true }),
   timestamp: () => '2024-01-01T00-00-00-000Z',
   ensureDir: vi.fn(),
+  mimeTypeForPath: (await importActual<typeof import('../../src/utils/helpers.js')>()).mimeTypeForPath,
+  okResult: (await importActual<typeof import('../../src/utils/helpers.js')>()).okResult,
 }));
 
 vi.mock('fs', () => ({
   existsSync: vi.fn(),
   mkdirSync: vi.fn(),
 }));
+
+vi.mock('node:fs/promises', () => ({
+  unlink: vi.fn(),
+  stat: vi.fn(),
+}));
+
+vi.mock('../../src/utils/output-file.js', () => ({
+  // Like the real one: same directory, the given extension or the destination's.
+  tempPathFor: (p: string, o: { ext?: string } = {}) =>
+    p.replace(/[^/]+?(\.[A-Za-z]+)?$/, (_m, e?: string) => '_shot-tmp' + (o.ext ?? e ?? '')),
+  commitOutput: vi.fn(),
+}));
+
+const DEST = '/home/user/Desktop/Screenshots/screenshot.png';
+const TMP = '/home/user/Desktop/Screenshots/_shot-tmp.png';
 
 // Mock the screenshot provider module
 // NOTE: vi.mock is hoisted, so we use vi.hoisted() to define the mock provider
@@ -41,8 +78,16 @@ vi.mock('../../src/utils/screenshot-provider.js', () => ({
 }));
 
 import { validateOutputPath } from '../../src/validators/path.js';
+import { commitOutput } from '../../src/utils/output-file.js';
+import { unlink, stat } from 'node:fs/promises';
+import { systemOutputSchema } from '../../src/tools/output-schemas.js';
+import { existsSync } from 'fs';
 
 const mockValidateOutputPath = vi.mocked(validateOutputPath);
+const mockCommitOutput = vi.mocked(commitOutput);
+const mockUnlink = vi.mocked(unlink);
+const mockStat = vi.mocked(stat);
+const mockExistsSync = vi.mocked(existsSync);
 
 // Capture the handler by mocking McpServer
 let capturedHandler: Function;
@@ -67,10 +112,14 @@ registerTakeSystemScreenshot(server);
 describe('take-system-screenshot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    inlineState.policy = 'web';
     mockProvider.captureFullscreen.mockResolvedValue(undefined);
     mockProvider.captureWindow.mockResolvedValue(undefined);
     mockProvider.captureRegion.mockResolvedValue(undefined);
     mockProvider.isAvailable.mockResolvedValue(true);
+    mockUnlink.mockResolvedValue(undefined);
+    mockStat.mockResolvedValue({ size: 777 } as Awaited<ReturnType<typeof stat>>);
+    mockCommitOutput.mockImplementation(async (_tmp, finalPath) => ({ path: finalPath, renamed: false }));
   });
 
   it('returns error when path validation fails', async () => {
@@ -79,7 +128,7 @@ describe('take-system-screenshot', () => {
       error: 'Path outside allowed directories',
     });
 
-    const result = await capturedHandler({ mode: 'fullscreen' });
+    const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Output path validation failed');
@@ -94,13 +143,51 @@ describe('take-system-screenshot', () => {
     const { existsSync } = await import('fs');
     vi.mocked(existsSync).mockReturnValueOnce(true);
 
-    const result = await capturedHandler({ mode: 'fullscreen' });
+    const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
 
+    // The provider writes the temp file, never the final name
     expect(mockProvider.captureFullscreen).toHaveBeenCalledWith(
-      expect.objectContaining({ outputPath: '/home/user/Desktop/Screenshots/screenshot.png' })
+      expect.objectContaining({ outputPath: TMP })
     );
-    expect(result.content[0].text).toContain('System screenshot saved');
+    expect(mockExistsSync).toHaveBeenCalledWith(TMP);
+    expect(mockCommitOutput).toHaveBeenCalledWith(TMP, DEST);
+    expect(result.content[0].text).toBe(`System screenshot saved: ${DEST}`);
     expect(result.isError).toBeUndefined();
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+  });
+
+  it('system: returns renamed path when target exists', async () => {
+    mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+    mockExistsSync.mockReturnValueOnce(true);
+    mockCommitOutput.mockResolvedValueOnce({ path: '/home/user/Desktop/Screenshots/screenshot-1.png', renamed: true });
+
+    const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toBe('System screenshot saved: /home/user/Desktop/Screenshots/screenshot-1.png');
+  });
+
+  it('does not commit when the provider throws, and removes the temp file', async () => {
+    mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+    mockProvider.captureFullscreen.mockRejectedValueOnce(new Error('screencapture failed'));
+
+    const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+    expect(result.isError).toBe(true);
+    expect(mockCommitOutput).not.toHaveBeenCalled();
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+  });
+
+  it('reports a commit failure as a system screenshot error', async () => {
+    mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+    mockExistsSync.mockReturnValueOnce(true);
+    mockCommitOutput.mockRejectedValueOnce(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+
+    const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('System screenshot error: EACCES: permission denied');
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
   });
 
   it('passes format, delay, display, and includeCursor to provider', async () => {
@@ -118,7 +205,7 @@ describe('take-system-screenshot', () => {
       delay: 2,
       display: 2,
       includeCursor: true,
-    });
+    }, makeCtx().ctx);
 
     expect(mockProvider.captureFullscreen).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -139,10 +226,11 @@ describe('take-system-screenshot', () => {
     const { existsSync } = await import('fs');
     vi.mocked(existsSync).mockReturnValueOnce(false);
 
-    const result = await capturedHandler({ mode: 'fullscreen' });
+    const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Screenshot failed');
+    expect(mockCommitOutput).not.toHaveBeenCalled();
   });
 
   it('calls captureWindow with windowId in window mode', async () => {
@@ -154,7 +242,7 @@ describe('take-system-screenshot', () => {
     const { existsSync } = await import('fs');
     vi.mocked(existsSync).mockReturnValueOnce(true);
 
-    const result = await capturedHandler({ mode: 'window', windowId: 42 });
+    const result = await capturedHandler({ mode: 'window', windowId: 42 }, makeCtx().ctx);
 
     expect(mockProvider.captureWindow).toHaveBeenCalledWith(
       expect.objectContaining({ windowId: 42 })
@@ -171,7 +259,7 @@ describe('take-system-screenshot', () => {
     const { existsSync } = await import('fs');
     vi.mocked(existsSync).mockReturnValueOnce(true);
 
-    const result = await capturedHandler({ mode: 'window', windowName: 'Safari' });
+    const result = await capturedHandler({ mode: 'window', windowName: 'Safari' }, makeCtx().ctx);
 
     expect(mockProvider.captureWindow).toHaveBeenCalledWith(
       expect.objectContaining({ windowName: 'Safari' })
@@ -187,7 +275,7 @@ describe('take-system-screenshot', () => {
 
     mockProvider.captureWindow.mockRejectedValueOnce(new Error('Window not found: NonExistentApp'));
 
-    const result = await capturedHandler({ mode: 'window', windowName: 'NonExistentApp' });
+    const result = await capturedHandler({ mode: 'window', windowName: 'NonExistentApp' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Window not found: NonExistentApp');
@@ -199,7 +287,7 @@ describe('take-system-screenshot', () => {
       path: '/home/user/Desktop/Screenshots/screenshot.png',
     });
 
-    const result = await capturedHandler({ mode: 'region' });
+    const result = await capturedHandler({ mode: 'region' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Region mode requires region coordinates');
@@ -217,7 +305,7 @@ describe('take-system-screenshot', () => {
     const result = await capturedHandler({
       mode: 'region',
       region: { x: 0, y: 0, width: 800, height: 600 },
-    });
+    }, makeCtx().ctx);
 
     expect(mockProvider.captureRegion).toHaveBeenCalledWith(
       expect.objectContaining({ x: 0, y: 0, width: 800, height: 600 })
@@ -250,9 +338,339 @@ describe('take-system-screenshot', () => {
       path: '/home/user/Desktop/Screenshots/screenshot.png',
     });
 
-    const result = await capturedHandler({ mode: 'fullscreen' });
+    const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('No screenshot tools found');
+  });
+  describe('structured output', () => {
+    // An earlier test ("provider is unavailable") leaves a queued once-value behind.
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it('first text block is byte-identical: \'System screenshot saved: \' + path', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+      expect(result.content[0]).toEqual({ type: 'text', text: 'System screenshot saved: ' + DEST });
+    });
+
+    it('success carries structuredContent with path, mimeType, bytes, inline.included === false, reason \'disabled\'', async () => {
+      const jpg = '/home/user/Desktop/Screenshots/shot.jpg';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: jpg });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'region', format: 'jpg', region: { x: 0, y: 0, width: 10, height: 10 } }, makeCtx().ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toEqual({
+        path: jpg,
+        mimeType: 'image/jpeg',
+        bytes: 777,
+        inline: { included: false, reason: 'disabled' },
+        mode: 'region',
+      });
+      expect('requestedPath' in result.structuredContent).toBe(false);
+      // Sized from the temp file, before the commit
+      expect(mockStat).toHaveBeenCalledWith('/home/user/Desktop/Screenshots/_shot-tmp.jpg');
+      expect(mockStat.mock.invocationCallOrder[0]).toBeLessThan(mockCommitOutput.mock.invocationCallOrder[0]);
+      expect(result.content).toHaveLength(2);
+      expect(JSON.parse(result.content[1].text)).toEqual(result.structuredContent);
+      expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('renamed capture sets requestedPath and a note', async () => {
+      const renamed = '/home/user/Desktop/Screenshots/screenshot-1.png';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockCommitOutput.mockResolvedValueOnce({ path: renamed, renamed: true });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.structuredContent.path).toBe(renamed);
+      expect(result.structuredContent.requestedPath).toBe(DEST);
+      expect(result.structuredContent.mode).toBe('fullscreen');
+      expect(result.content).toEqual([
+        { type: 'text', text: `System screenshot saved: ${renamed}` },
+        { type: 'text', text: `Requested path existed; saved as ${renamed}` },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('err results have no structuredContent', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: false, error: 'nope' });
+      const r1 = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      const r2 = await capturedHandler({ mode: 'region' }, makeCtx().ctx);
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(false);
+      const r3 = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockProvider.captureFullscreen.mockRejectedValueOnce(new Error('boom'));
+      const r4 = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      for (const r of [r1, r2, r3, r4]) {
+        expect(r.isError).toBe(true);
+        expect(r.structuredContent).toBeUndefined();
+      }
+    });
+      it('a pre-commit stat failure returns err and never commits', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockStat.mockRejectedValueOnce(new Error('ENOENT: temp gone'));
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+
+    it('once the commit succeeds, no filesystem call follows that could turn it into an error', async () => {
+      const renamed = '/home/user/Desktop/Screenshots/screenshot-1.png';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockCommitOutput.mockResolvedValueOnce({ path: renamed, renamed: true });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(mockStat).toHaveBeenCalledWith(TMP);
+      const commitAt = mockCommitOutput.mock.invocationCallOrder[0];
+      for (const at of mockStat.mock.invocationCallOrder) expect(at).toBeLessThan(commitAt);
+    });
+  });
+
+  // #6: the bytes written, the temp file's extension (Linux backends infer the
+  // format from it) and the reported mimeType all follow one effective format.
+  describe('effective image format', () => {
+    const DIR = '/home/user/Desktop/Screenshots';
+
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it.each([
+      ['no format, .png path', undefined, 'shot.png', 'png', '.png', 'image/png'],
+      ['no format, .jpg path', undefined, 'shot.jpg', 'jpg', '.jpg', 'image/jpeg'],
+      ['no format, .JPEG path', undefined, 'shot.JPEG', 'jpg', '.jpg', 'image/jpeg'],
+      ['no format, .webp path (PNG bytes)', undefined, 'shot.webp', 'png', '.png', 'image/png'],
+      ['no format, no extension', undefined, 'shot', 'png', '.png', 'image/png'],
+      ['format jpg, .jpg path', 'jpg', 'shot.jpg', 'jpg', '.jpg', 'image/jpeg'],
+      ['format jpg, .webp path', 'jpg', 'shot.webp', 'jpg', '.jpg', 'image/jpeg'],
+      ['format png, .PNG path', 'png', 'shot.PNG', 'png', '.png', 'image/png'],
+    ])('%s', async (_label, format, name, effective, tmpExt, mime) => {
+      const dest = `${DIR}/${name}`;
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: dest });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen', ...(format ? { format } : {}) }, makeCtx().ctx);
+
+      const tmp = `${DIR}/_shot-tmp${tmpExt}`;
+      expect(result.isError).toBeUndefined();
+      expect(mockProvider.captureFullscreen).toHaveBeenCalledWith(
+        expect.objectContaining({ outputPath: tmp, format: effective }));
+      expect(mockCommitOutput).toHaveBeenCalledWith(tmp, dest);
+      expect(result.structuredContent.mimeType).toBe(mime);
+      expect(result.structuredContent.path).toBe(dest);
+    });
+
+    it('defaults the generated file name to .png when no format is given', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: `${DIR}/system-screenshot-x.png` });
+      mockExistsSync.mockReturnValueOnce(true);
+      await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+      expect(mockValidateOutputPath.mock.calls[0][1]).toBe('system-screenshot-2024-01-01T00-00-00-000Z.png');
+    });
+
+    it.each([
+      ['jpg', 'shot.png'],
+      ['jpg', 'shot.PNG'],
+      ['png', 'shot.jpg'],
+      ['png', 'shot.jpeg'],
+    ])('format %s with %s is a validation error, before any capture', async (format, name) => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: `${DIR}/${name}` });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen', format }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/^format "(png|jpg)" does not match the outputPath extension/);
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockProvider.captureFullscreen).not.toHaveBeenCalled();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('cancellation', () => {
+    it('system: abort during delay rejects and removes tmp', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      const ac = new AbortController();
+      // Behaves like the provider's sleep(delay, signal): rejects when the signal aborts
+      mockProvider.captureFullscreen.mockImplementationOnce((opts: { signal?: AbortSignal }) =>
+        new Promise<void>((_, reject) => {
+          if (!opts.signal) { reject(new Error('no signal passed')); return; }
+          opts.signal.addEventListener('abort', () => reject(opts.signal!.reason), { once: true });
+          setTimeout(() => ac.abort(), 0);
+        }));
+
+      const result = await capturedHandler({ mode: 'fullscreen', delay: 5 }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(mockProvider.captureFullscreen).toHaveBeenCalledWith(
+        expect.objectContaining({ outputPath: TMP, delay: 5, signal: ac.signal }));
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('System screenshot cancelled');
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+
+    it('system: abort after capture but before commit never commits and removes tmp', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const ac = new AbortController();
+      mockStat.mockImplementationOnce(async () => {
+        ac.abort();
+        return { size: 777 } as Awaited<ReturnType<typeof stat>>;
+      });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('System screenshot cancelled');
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+  });
+  // D8a / #3: once the commit succeeds the file is saved; a cancel that lands
+  // after that point must not turn the call into an error or delete it.
+  describe('cancel after commit', () => {
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it('system: a cancel during the commit keeps the saved file and returns success', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const ac = new AbortController();
+      mockCommitOutput.mockImplementationOnce(async (_tmp, finalPath) => {
+        ac.abort();
+        return { path: finalPath, renamed: false };
+      });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.path).toBe(DEST);
+      expect(result.content[0].text).toBe('System screenshot saved: ' + DEST);
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+
+    it('system, policy all: a cancel during inlining keeps the file, success with inline.reason cancelled', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const ac = new AbortController();
+      mockBuildInlineImage.mockImplementationOnce(async () => {
+        ac.abort();
+        return { ok: false, reason: 'cancelled' };
+      });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.path).toBe(DEST);
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'cancelled' });
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+  });
+
+  describe('inline images', () => {
+    const IMAGE = { type: 'image' as const, data: 'BBBB', mimeType: 'image/jpeg' };
+
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it('system, policy web: no image block, reason \'disabled\'', async () => {
+      inlineState.policy = 'web';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'disabled' });
+      expect(result.content.some((b: { type: string }) => b.type === 'image')).toBe(false);
+      expect(result.content).toHaveLength(2);
+    });
+
+    it('system, policy all: image present', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: true, image: IMAGE, width: 1568, height: 980, cropped: false });
+      const ac = new AbortController();
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(mockBuildInlineImage).toHaveBeenCalledWith(DEST, expect.objectContaining({ signal: ac.signal }));
+      expect(mockCommitOutput.mock.invocationCallOrder[0]).toBeLessThan(mockBuildInlineImage.mock.invocationCallOrder[0]);
+      expect(result.structuredContent.inline).toEqual({ included: true, width: 1568, height: 980, cropped: false });
+      expect(result.content).toEqual([
+        { type: 'text', text: 'System screenshot saved: ' + DEST },
+        IMAGE,
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('system, policy none: never inlines', async () => {
+      inlineState.policy = 'none';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'disabled' });
+    });
+
+    it('system: inline failure still returns success with the reason in structuredContent', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: false, reason: 'busy' });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'busy' });
+      expect(result.content).toEqual([
+        { type: 'text', text: 'System screenshot saved: ' + DEST },
+        { type: 'text', text: 'Image not inlined: busy.' },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+
+    it('system: err results never inline', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockProvider.captureFullscreen.mockRejectedValueOnce(new Error('boom'));
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
+    });
   });
 });

@@ -46,7 +46,7 @@ describe('MacOSProvider', () => {
     it('calls screencapture with -x and output path', async () => {
       await provider.captureFullscreen({ outputPath: '/tmp/test.png' });
 
-      expect(mockExecFile).toHaveBeenCalledWith('screencapture', ['-x', '/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('screencapture', ['-x', '/tmp/test.png'], { signal: undefined });
     });
 
     it('includes -C flag when includeCursor is true', async () => {
@@ -54,7 +54,8 @@ describe('MacOSProvider', () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
-        expect.arrayContaining(['-C'])
+        expect.arrayContaining(['-C']),
+        { signal: undefined }
       );
     });
 
@@ -63,7 +64,8 @@ describe('MacOSProvider', () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
-        expect.arrayContaining(['-t', 'jpg'])
+        expect.arrayContaining(['-t', 'jpg']),
+        { signal: undefined }
       );
     });
 
@@ -72,7 +74,8 @@ describe('MacOSProvider', () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
-        expect.arrayContaining(['-T', '3'])
+        expect.arrayContaining(['-T', '3']),
+        { signal: undefined }
       );
     });
 
@@ -81,7 +84,8 @@ describe('MacOSProvider', () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
-        expect.arrayContaining(['-D', '2'])
+        expect.arrayContaining(['-D', '2']),
+        { signal: undefined }
       );
     });
   });
@@ -92,7 +96,8 @@ describe('MacOSProvider', () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
-        expect.arrayContaining(['-l', '42'])
+        expect.arrayContaining(['-l', '42']),
+        { signal: undefined }
       );
     });
 
@@ -104,7 +109,8 @@ describe('MacOSProvider', () => {
       expect(mockGetWindowId).toHaveBeenCalledWith('Safari');
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
-        expect.arrayContaining(['-l', '99'])
+        expect.arrayContaining(['-l', '99']),
+        { signal: undefined }
       );
     });
 
@@ -132,8 +138,23 @@ describe('MacOSProvider', () => {
 
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
-        expect.arrayContaining(['-R', '100,200,800,600'])
+        expect.arrayContaining(['-R', '100,200,800,600']),
+        { signal: undefined }
       );
+    });
+  });
+
+  describe('abort signal', () => {
+    it('passes { signal } to execFileAsync for fullscreen, window and region', async () => {
+      const signal = new AbortController().signal;
+      await provider.captureFullscreen({ outputPath: '/tmp/a.png', signal });
+      await provider.captureWindow({ outputPath: '/tmp/a.png', windowId: 1, signal });
+      await provider.captureRegion({ outputPath: '/tmp/a.png', x: 0, y: 0, width: 1, height: 1, signal });
+
+      expect(mockExecFile).toHaveBeenCalledTimes(3);
+      for (const call of mockExecFile.mock.calls) {
+        expect(call[2]).toEqual({ signal });
+      }
     });
   });
 });
