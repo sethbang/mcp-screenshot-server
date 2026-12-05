@@ -17,19 +17,19 @@ function getTypeScriptFiles(dir: string): string[] {
 }
 
 describe('Singleton Architecture', () => {
-  it('has exactly one Semaphore instantiation, in config/runtime.ts', () => {
+  it('has exactly two Semaphore instantiations (puppeteer, inline), both in config/runtime.ts', () => {
     const srcDir = join(__dirname, '../../src');
     const files = getTypeScriptFiles(srcDir);
     const instantiations: string[] = [];
+    const matchRe = /new\s+Semaphore\s*\(/g;
 
     for (const file of files) {
       const content = readFileSync(file, 'utf-8');
-      if (/new\s+Semaphore\s*\(/.test(content)) {
-        instantiations.push(file);
-      }
+      const n = content.match(matchRe)?.length ?? 0;
+      for (let i = 0; i < n; i++) instantiations.push(file);
     }
 
-    expect(instantiations).toHaveLength(1);
-    expect(instantiations[0].replace(/\\/g, '/')).toContain('config/runtime.ts');
+    expect(instantiations).toHaveLength(2);
+    for (const f of instantiations) expect(f.replace(/\\/g, '/')).toContain('config/runtime.ts');
   });
 });
