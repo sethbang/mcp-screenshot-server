@@ -40,8 +40,12 @@ export async function connectBuiltServer(env: Record<string, string | undefined>
   // getDefaultEnvironment() passes only a safe allowlist (HOME, PATH, ...).
   // The temp-dir variables keep the child's os.tmpdir() (an allowed output
   // directory) the same as the test's; DISPLAY is needed under Xvfb.
+  // PSModuleAnalysisCachePath: the GitHub Windows runner image points it at a
+  // prebuilt cache. Without it every PowerShell start rebuilds the module
+  // analysis cache (~17 s per capture there), which pushed the built-server
+  // Windows tests past their timeouts. Unset on ordinary machines.
   const base: Record<string, string> = { ...getDefaultEnvironment() };
-  for (const k of ['TMPDIR', 'TMP', 'TEMP', 'DISPLAY', 'WAYLAND_DISPLAY']) {
+  for (const k of ['TMPDIR', 'TMP', 'TEMP', 'DISPLAY', 'WAYLAND_DISPLAY', 'PSModuleAnalysisCachePath']) {
     const v = process.env[k];
     if (v) base[k] = v;
   }
