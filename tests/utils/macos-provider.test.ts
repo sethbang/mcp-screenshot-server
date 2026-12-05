@@ -106,7 +106,7 @@ describe('MacOSProvider', () => {
 
       await provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Safari' });
 
-      expect(mockGetWindowId).toHaveBeenCalledWith('Safari');
+      expect(mockGetWindowId).toHaveBeenCalledWith('Safari', undefined, undefined);
       expect(mockExecFile).toHaveBeenCalledWith(
         'screencapture',
         expect.arrayContaining(['-l', '99']),
@@ -120,6 +120,29 @@ describe('MacOSProvider', () => {
       await expect(
         provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'NonExistent' })
       ).rejects.toThrow('Window not found: NonExistent');
+    });
+
+    it('captureWindow passes the signal to getWindowId', async () => {
+      mockGetWindowId.mockResolvedValueOnce(99);
+      const controller = new AbortController();
+
+      await provider.captureWindow({
+        outputPath: '/tmp/test.png',
+        windowName: 'Safari',
+        signal: controller.signal,
+      });
+
+      expect(mockGetWindowId).toHaveBeenCalledWith('Safari', undefined, controller.signal);
+    });
+
+    it('captureWindow("zoom.us") rejects with the unsupported-characters error, not "Window not found"', async () => {
+      mockGetWindowId.mockRejectedValueOnce(
+        new Error('Unsupported characters in windowName "zoom.us": lookup by name allows letters, digits, spaces, "-" and "_". Pass windowId instead.'),
+      );
+
+      const result = provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'zoom.us' });
+      await expect(result).rejects.toThrow('Unsupported characters in windowName');
+      await expect(result).rejects.not.toThrow('Window not found');
     });
 
     it('throws when no windowId or windowName provided', async () => {

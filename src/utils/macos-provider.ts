@@ -22,7 +22,7 @@ export class MacOSProvider implements ScreenshotProvider {
   async captureWindow(opts: CaptureOptions & WindowTarget): Promise<void> {
     let wid = opts.windowId;
     if (!wid && opts.windowName) {
-      wid = (await getWindowId(opts.windowName)) ?? undefined;
+      wid = (await getWindowId(opts.windowName, undefined, opts.signal)) ?? undefined;
     }
     if (!wid) {
       throw new Error(
