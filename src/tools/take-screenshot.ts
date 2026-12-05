@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { stat, unlink } from 'node:fs/promises';
 import puppeteer, { type Browser } from 'puppeteer';
 import { puppeteerSemaphore, defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
-import { ALLOWED_OUTPUT_DIRS, MAX_CONCURRENT_SCREENSHOTS, ALLOW_LOCAL, SCREENSHOT_DEADLINE_MS, INLINE_POLICY } from '../config/index.js';
+import { ALLOWED_OUTPUT_DIRS, MAX_CONCURRENT_SCREENSHOTS, ALLOW_LOCAL, SCREENSHOT_DEADLINE_MS, BROWSER_LAUNCH_TIMEOUT_MS, INLINE_POLICY } from '../config/index.js';
 import { validateUrl, isBlockedIp } from '../validators/url.js';
 import { validateOutputPath } from '../validators/path.js';
 import { err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
@@ -175,6 +175,7 @@ export function registerTakeScreenshot(server: McpServer): void {
         launching = puppeteer.launch({
           headless: true,
           args: browserArgs,
+          timeout: BROWSER_LAUNCH_TIMEOUT_MS,
           // SEC-006: Puppeteer disables Chromium's popup blocker by default. Keep it
           // on: a popup's navigation never passes through the page's request
           // interceptor (an unvalidated, SSRF-capable request), and popups can wedge
@@ -283,6 +284,8 @@ export function registerTakeScreenshot(server: McpServer): void {
         const beforeCapture = navigationFailure();
         if (beforeCapture) return { kind: 'error', response: err(beforeCapture) };
 
+        // Killed during navigation: never create the output directory.
+        if (killed) throw new Error('capture abandoned');
         ensureDir(dest);
 
         progress(4, 'Capturing');

@@ -19,9 +19,6 @@ export type TextBlock = { type: 'text'; text: string };
 /** MCP image content block (base64 data) */
 export type ImageBlock = { type: 'image'; data: string; mimeType: string };
 
-/** Whether an inline image copy was included in a result, and why not (D5) */
-export type { InlineInfo } from '../tools/output-schemas.js';
-
 /** Standard MCP tool response */
 export interface McpToolResponse {
   /** Required by MCP SDK: CallToolResult extends Result which has an index signature. */

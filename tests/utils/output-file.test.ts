@@ -1,7 +1,7 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { constants } from 'node:fs';
 import { basename, join, sep } from 'node:path';
-import { commitOutput, tempPathFor, type OutputFs } from '../../src/utils/output-file.js';
+import { commitOutput, discardTemp, tempPathFor, TEMP_DELAYED_UNLINK_MS, type OutputFs } from '../../src/utils/output-file.js';
 import { mimeTypeForPath } from '../../src/utils/helpers.js';
 
 // Every path is built with the host's join(), as the code under test does, so
@@ -151,5 +151,56 @@ describe('mimeTypeForPath', () => {
     ['a.GIF', 'application/octet-stream'],
   ])('%s → %s', (p, expected) => {
     expect(mimeTypeForPath(p)).toBe(expected);
+  });
+});
+
+describe('discardTemp', () => {
+  afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
+
+  it('unlinks once when not aborted, with no timer left', async () => {
+    vi.useFakeTimers();
+    const unlink = vi.fn().mockResolvedValue(undefined);
+    await discardTemp(TMP, { aborted: false, unlink });
+    expect(unlink).toHaveBeenCalledTimes(1);
+    expect(unlink).toHaveBeenCalledWith(TMP);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(TEMP_DELAYED_UNLINK_MS * 2);
+    expect(unlink).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlinks again after 3 s when aborted', async () => {
+    vi.useFakeTimers();
+    const unlink = vi.fn().mockResolvedValue(undefined);
+    await discardTemp(TMP, { aborted: true, unlink });
+    expect(unlink).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2_999);
+    expect(unlink).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(unlink).toHaveBeenCalledTimes(2);
+    expect(unlink).toHaveBeenLastCalledWith(TMP);
+  });
+
+  it('swallows unlink errors on both attempts', async () => {
+    vi.useFakeTimers();
+    const unlink = vi.fn().mockRejectedValue(errno('ENOENT'));
+    await expect(discardTemp(TMP, { aborted: true, unlink })).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(TEMP_DELAYED_UNLINK_MS);
+    expect(unlink).toHaveBeenCalledTimes(2);
+  });
+
+  it('the delayed timer is unref\'d', async () => {
+    vi.useFakeTimers();
+    const unrefs: Array<ReturnType<typeof vi.fn>> = [];
+    const realSetTimeout = globalThis.setTimeout;
+    vi.spyOn(globalThis, 'setTimeout').mockImplementation(((fn: () => void, ms?: number) => {
+      const t = realSetTimeout(fn, ms);
+      const spy = vi.fn(() => t);
+      (t as unknown as { unref: unknown }).unref = spy;
+      unrefs.push(spy);
+      return t;
+    }) as unknown as typeof setTimeout);
+    await discardTemp(TMP, { aborted: true, unlink: vi.fn().mockResolvedValue(undefined) });
+    expect(unrefs).toHaveLength(1);
+    expect(unrefs[0]).toHaveBeenCalledTimes(1);
   });
 });

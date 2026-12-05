@@ -3,9 +3,90 @@
 // ============================================================================
 
 import { execFile } from 'child_process';
-import { promisify } from 'util';
+import { CHILD_EXIT_WAIT_MS, CHILD_KILL_ESCALATE_MS } from '../config/index.js';
 
-export const execFileAsync = promisify(execFile);
+// ── Child process execution ────────────────────────────────────────────────
+
+export interface ExecFileOptions {
+  signal?: AbortSignal;
+  env?: NodeJS.ProcessEnv;
+}
+
+/** Build the AbortError a cancelled run rejects with, carrying the signal's reason. */
+function abortError(signal: AbortSignal): Error {
+  return Object.assign(new Error('The operation was aborted', { cause: signal.reason }), {
+    name: 'AbortError',
+    code: 'ABORT_ERR',
+  });
+}
+
+/**
+ * Build an `execFile` wrapper that resolves `{ stdout, stderr }` as strings.
+ *
+ * Without a signal it behaves like `promisify(execFile)`: a failure rejects
+ * with the Error execFile gives, carrying `code`, `stdout` and `stderr`.
+ *
+ * With a signal, the wrapper owns the kill (the signal is not passed to
+ * execFile). On abort it sends SIGTERM, then SIGKILL after `escalateMs` if the
+ * child has not closed, and rejects with an AbortError (`cause` is the signal's
+ * reason) once the child closes or `exitWaitMs` after the abort, whichever is
+ * first. Abort wins over any callback error that follows it. An already
+ * aborted signal rejects without spawning.
+ */
+export function createExecFileAsync(
+  spawn: typeof execFile = execFile,
+  timing: { escalateMs: number; exitWaitMs: number } = {
+    escalateMs: CHILD_KILL_ESCALATE_MS,
+    exitWaitMs: CHILD_EXIT_WAIT_MS,
+  },
+): (cmd: string, args: string[], opts?: ExecFileOptions) => Promise<{ stdout: string; stderr: string }> {
+  return (cmd, args, opts = {}) => new Promise((resolve, reject) => {
+    const { signal, env } = opts;
+    if (signal?.aborted) {
+      reject(abortError(signal));
+      return;
+    }
+
+    let settled = false;
+    let aborted = false;
+    let escalateTimer: ReturnType<typeof setTimeout> | undefined;
+    let exitWaitTimer: ReturnType<typeof setTimeout> | undefined;
+    let onClose: (() => void) | undefined;
+
+    const settle = (finish: () => void): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(escalateTimer);
+      clearTimeout(exitWaitTimer);
+      signal?.removeEventListener('abort', onAbort);
+      if (onClose) child.off('close', onClose);
+      finish();
+    };
+
+    const child = spawn(cmd, args, env ? { env } : {}, (error, stdout, stderr) => {
+      if (aborted) return;
+      if (error) {
+        settle(() => reject(Object.assign(error, { stdout, stderr })));
+      } else {
+        settle(() => resolve({ stdout, stderr }));
+      }
+    });
+
+    function onAbort(): void {
+      aborted = true;
+      const err = abortError(signal!);
+      onClose = (): void => settle(() => reject(err));
+      child.once('close', onClose);
+      child.kill('SIGTERM');
+      escalateTimer = setTimeout(() => child.kill('SIGKILL'), timing.escalateMs);
+      exitWaitTimer = setTimeout(onClose, timing.exitWaitMs);
+    }
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
+}
+
+export const execFileAsync = createExecFileAsync();
 
 // ── Types ──────────────────────────────────────────────────────────────────
 
@@ -18,9 +99,9 @@ export interface CaptureOptions {
   display?: number;
   /**
    * Aborts the capture: kills the capture child process and any pending delay
-   * (and, on Linux, the xdotool lookups). Not covered: the macOS window-by-name
-   * lookup (`swift`), which runs to completion; the capture after it then
-   * starts already aborted and is killed at once.
+   * (and, on Linux, the xdotool lookups). The kill escalates from SIGTERM to
+   * SIGKILL, and the capture waits up to 5 s for the child to exit before it
+   * rejects.
    *
    * On abort, a provider method rejects with whatever aborted it: the signal's
    * reason (from sleep) or a Node AbortError (from execFile). Callers must check

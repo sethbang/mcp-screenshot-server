@@ -31,6 +31,27 @@ vi.mock('../../src/config/index.js', async (importActual) => ({
   get ALLOWED_OUTPUT_DIRS() { return [dir]; },
 }));
 
+// Pass-through wrapper over the real execFile. When a test sets currentAbort,
+// the first PowerShell capture spawn (-EncodedCommand) records itself and aborts
+// 100 ms later. PowerShell startup plus Add-Type takes far longer than that and
+// the child exists from the spawn, so a cancel provably lands while it is running.
+let currentAbort: AbortController | undefined;
+let captureSpawned = false;
+vi.mock('child_process', async (importActual) => {
+  const actual = await importActual<typeof import('child_process')>();
+  const execFile = ((...a: Parameters<typeof actual.execFile>) => {
+    const args = a[1];
+    if (currentAbort && Array.isArray(args) && args.includes('-EncodedCommand')) {
+      captureSpawned = true;
+      const ac = currentAbort;
+      currentAbort = undefined;
+      setTimeout(() => ac.abort(), 100);
+    }
+    return actual.execFile(...a);
+  }) as typeof actual.execFile;
+  return { ...actual, execFile };
+});
+
 // Capture the handler via McpServer mock
 let capturedHandler: Function;
 
@@ -44,6 +65,7 @@ vi.mock('@modelcontextprotocol/server', () => ({
 
 import { registerTakeSystemScreenshot } from '../../src/tools/take-system-screenshot.js';
 import { execFileAsync } from '../../src/utils/screenshot-provider.js';
+import { TEMP_DELAYED_UNLINK_MS } from '../../src/utils/output-file.js';
 import { McpServer } from '@modelcontextprotocol/server';
 
 const isWindows = process.platform === 'win32';
@@ -115,6 +137,21 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
     expect(existsSync(dest)).toBe(false);
     expect(readdirSync(dirname(dest)).filter(f => f.startsWith('_shot-'))).toEqual([]);
   }, 10_000);
+
+  it('a cancel while PowerShell is running leaves no final file and no temp file', async () => {
+    const dest = join(dir, 'cancel-running.png');
+    const ac = new AbortController();
+    captureSpawned = false;
+    currentAbort = ac;
+    const result = await capturedHandler({ mode: 'fullscreen', outputPath: dest }, makeCtx({ signal: ac.signal }).ctx);
+    currentAbort = undefined;
+    expect(captureSpawned).toBe(true);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('System screenshot cancelled');
+    expect(existsSync(dest)).toBe(false);
+    await new Promise((r) => setTimeout(r, TEMP_DELAYED_UNLINK_MS + 500));
+    expect(readdirSync(dirname(dest)).filter(f => f.startsWith('_shot-'))).toEqual([]);
+  }, 20_000);
 
   it('captures a region at exactly the requested size', async () => {
     const dest = join(dir, 'win-region.png');

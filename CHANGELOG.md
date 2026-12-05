@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.1] - 2026-12-05
+
+### Changed
+
+- **Behaviour change: on Linux, window-by-name now fails with `Window not found: <name>`** (or `Window lookup failed for "<name>": …` when xdotool itself fails, for example with no X display) instead of silently capturing the focused window. Under `SCREENSHOT_INLINE=all`, that wrong window was also sent to the model.
+- **Behaviour change: on Wayland with gnome-screenshot or spectacle, window-by-name no longer works for native Wayland windows**, because xdotool cannot see them (XWayland windows can still be found). Use fullscreen or region mode.
+- **Behaviour change: macOS app names with characters outside ASCII letters, digits, space, `-` and `_`** (for example `zoom.us`) now get an unsupported-characters error that suggests `windowId`, instead of "Window not found".
+
+### Known issues
+
+- With scrot, gnome-screenshot and spectacle on Linux, if bringing the target window to the front fails, the tool can still capture the focused window. This also applies with an explicit `windowId`. Tracked for 1.7.0.
+
+### Fixed
+
+- **A cancelled system capture now cleans up after itself.** It kills the native tool (SIGTERM, then SIGKILL after 1 s), waits up to 5 s for it to exit, and removes the temp file again 3 s later. Previously a slow writer could leave a `_shot-*` file behind.
+- **The macOS window-by-name lookup now stops on cancel**, instead of running to completion first.
+- **Inline images have an explicit input limit of 268,402,689 pixels.** An over-limit image now reports `too large to inline` (it used to say `unreadable image`), and sharp reads the file from its path rather than from a buffer loaded into memory first, with libvips' file cache turned off so the saved file is not held open afterwards.
+- **`take_screenshot` has an explicit 30 s browser launch timeout**, and no longer creates an output directory after a capture is cancelled or times out.
+- **`take_screenshot` returns a tool error instead of throwing** if its temp-path check ever fails.
+
+### Internal
+
+- The publish workflow publishes to the MCP Registry from a separate job after npm.
+- Test hygiene fixes, including real-child abort tests on Linux and Windows.
+
 ## [1.6.0] - 2026-12-04
 
 ### Added
@@ -177,7 +202,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - IPv6: loopback (::1), link-local (fe80::/10), unique local (fc00::/7), IPv4-mapped addresses
 - App name validation pattern for window capture to prevent injection via Swift code execution
 
-[Unreleased]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.6.0...HEAD
+[Unreleased]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.6.1...HEAD
+[1.6.1]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.6.0...v1.6.1
 [1.6.0]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.3.0...v1.4.0

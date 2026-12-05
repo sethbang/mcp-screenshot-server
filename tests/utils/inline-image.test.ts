@@ -10,6 +10,8 @@ interface FakeOpts {
   /** base64-char length produced per quality step */
   sizes?: Record<number, number>;
   gate?: Promise<void>;
+  /** error thrown by metadata() */
+  metadataError?: Error;
 }
 
 function makeFake(opts: FakeOpts = {}) {
@@ -17,11 +19,12 @@ function makeFake(opts: FakeOpts = {}) {
   const width = opts.width ?? 1280;
   const height = opts.height ?? 800;
   const sizes = opts.sizes ?? { 80: 100, 65: 100, 50: 100 };
-  const sharpFn = vi.fn((_input: unknown) => {
+  const sharpFn = vi.fn((_input: unknown, _options?: unknown) => {
     let quality = 0;
     const chain: Record<string, unknown> = {};
     chain.metadata = async () => {
       calls.push(['metadata']);
+      if (opts.metadataError) throw opts.metadataError;
       return { width, height };
     };
     chain.clone = () => chain;
@@ -43,7 +46,6 @@ function makeFake(opts: FakeOpts = {}) {
 
 function deps(fake: ReturnType<typeof makeFake>, extra: Record<string, unknown> = {}) {
   return {
-    readFile: async () => Buffer.from('png'),
     loadSharp: async () => fake.sharpFn as never,
     semaphore: new Semaphore(1),
     timeoutMs: 1000,
@@ -124,7 +126,6 @@ describe('buildInlineImage', () => {
 
   it('loadSharp rejects -> image library unavailable', async () => {
     const r = await buildInlineImage('/x.png', {
-      readFile: async () => Buffer.from('x'),
       loadSharp: async () => { throw new Error('missing binary'); },
       semaphore: new Semaphore(1),
       timeoutMs: 1000,
@@ -141,9 +142,9 @@ describe('buildInlineImage', () => {
   });
 
   it('unreadable file -> unreadable image, permit released', async () => {
-    const fake = makeFake();
+    const fake = makeFake({ metadataError: new Error('ENOENT: no such file or directory') });
     const sem = new Semaphore(1);
-    const r = await buildInlineImage('/x.png', deps(fake, { semaphore: sem, readFile: async () => { throw new Error('ENOENT'); } }));
+    const r = await buildInlineImage('/x.png', deps(fake, { semaphore: sem }));
     expect(r).toEqual({ ok: false, reason: 'unreadable image' });
     expect(sem.available).toBe(1);
   });
@@ -264,7 +265,51 @@ describe('buildInlineImage', () => {
       },
     }));
     expect(r).toEqual({ ok: false, reason: 'cancelled' });
-    expect(sem.available).toBe(1);
+    await vi.waitFor(() => expect(sem.available).toBe(1));
     expect(fake.sharpFn).not.toHaveBeenCalled();
+  });
+
+  it('passes the file path and limitInputPixels 268402689 to sharp', async () => {
+    const fake = makeFake();
+    await buildInlineImage('/x.png', deps(fake));
+    expect(fake.sharpFn.mock.calls.length).toBeGreaterThanOrEqual(2);
+    for (const args of fake.sharpFn.mock.calls) {
+      expect(args).toEqual(['/x.png', { limitInputPixels: 268402689 }]);
+    }
+  });
+
+  it('an over-limit image -> too large to inline', async () => {
+    const fake = makeFake({ metadataError: new Error('Input image exceeds pixel limit') });
+    const sem = new Semaphore(1);
+    const r = await buildInlineImage('/x.png', deps(fake, { semaphore: sem }));
+    expect(r).toEqual({ ok: false, reason: 'too large to inline' });
+    expect(sem.available).toBe(1);
+  });
+
+  it('explicit undefined overrides keep the defaults', async () => {
+    const fake = makeFake();
+    // Work that takes ~20 ms: only the default timeout (10 s) lets it finish.
+    const loadSharp = async () => {
+      await new Promise(res => setTimeout(res, 20));
+      return fake.sharpFn as never;
+    };
+    const r = await buildInlineImage('/x.png', { ...deps(fake), loadSharp, timeoutMs: undefined, semaphore: undefined });
+    expect(r.ok).toBe(true);
+  });
+
+  it('loadSharp runs after the permit is taken', async () => {
+    const fake = makeFake();
+    const sem = new Semaphore(1);
+    sem.tryAcquire();
+    const loadSharp = vi.fn(async () => fake.sharpFn as never);
+    const r = await buildInlineImage('/x.png', deps(fake, { semaphore: sem, loadSharp }));
+    expect(r).toEqual({ ok: false, reason: 'busy' });
+    expect(loadSharp).not.toHaveBeenCalled();
+  });
+
+  it('a hanging loadSharp times out', async () => {
+    const fake = makeFake();
+    const r = await buildInlineImage('/x.png', deps(fake, { loadSharp: () => new Promise(() => {}), timeoutMs: 20 }));
+    expect(r).toEqual({ ok: false, reason: 'timed out' });
   });
 });

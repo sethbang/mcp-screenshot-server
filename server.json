@@ -7,14 +7,14 @@
     "url": "https://github.com/sethbang/mcp-screenshot-server",
     "source": "github"
   },
-  "version": "1.6.0",
+  "version": "1.6.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "universal-screenshot-mcp",
       "runtimeHint": "npx",
       "registryBaseUrl": "https://registry.npmjs.org",
-      "version": "1.6.0",
+      "version": "1.6.1",
       "transport": {
         "type": "stdio"
       },

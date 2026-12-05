@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 
 // Mock the screenshot-provider module
 vi.mock('../../src/utils/screenshot-provider.js', async (importOriginal) => {
@@ -191,6 +191,124 @@ describe('LinuxProvider', () => {
       expect(mockExecFile).toHaveBeenCalledWith('maim', ['-i', '67890', '/tmp/test.png'], { signal: undefined });
     });
 
+    it.each(['scrot', 'gnome-screenshot', 'spectacle', 'maim', 'import'])(
+      '%s: no xdotool match rejects with "Window not found: Foo" and runs no capture',
+      async (backend) => {
+        mockCommandExists.mockImplementation(async (cmd) => cmd === backend || cmd === 'xdotool');
+        await provider.isAvailable();
+        mockExecFile.mockRejectedValueOnce(Object.assign(new Error('Command failed'), { code: 1, stdout: '' }));
+
+        await expect(
+          provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+        ).rejects.toThrow('Window not found: Foo');
+        expect(mockExecFile).toHaveBeenCalledTimes(1);
+        expect(mockExecFile).not.toHaveBeenCalledWith(backend, expect.anything(), expect.anything());
+      },
+    );
+
+    it('real xdotool "Can\'t open display" (exit 1 with stderr) is a lookup failure, not a no-match', async () => {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockRejectedValueOnce(
+        Object.assign(new Error('Command failed'), {
+          code: 1,
+          stdout: '',
+          stderr: "Error: Can't open display: (null)\nFailed creating new xdo instance\n",
+        }),
+      );
+
+      const err = await provider
+        .captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' })
+        .catch((e: Error) => e);
+      expect((err as Error).message).toContain('Window lookup failed for "Foo"');
+      expect((err as Error).message).toContain("Can't open display");
+      expect((err as Error).message).toContain('This is expected on Wayland sessions');
+      expect((err as Error).message).toContain('use fullscreen or region mode there');
+      expect((err as Error).message).toContain('On X11, pass windowId instead.');
+      expect(mockExecFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('xdotool exiting with another code (2) is a lookup failure', async () => {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockRejectedValueOnce(
+        Object.assign(new Error('Command failed'), { code: 2, stdout: '', stderr: 'bad usage\n' }),
+      );
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+      ).rejects.toThrow('Window lookup failed for "Foo": bad usage.');
+    });
+
+    it('exit 1 with whitespace-only stderr is a no-match', async () => {
+      vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+      onTestFinished(() => { vi.unstubAllEnvs(); });
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockRejectedValueOnce(
+        Object.assign(new Error('Command failed'), { code: 1, stdout: '', stderr: ' \n' }),
+      );
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+      ).rejects.toThrow(/^Window not found: Foo$/);
+    });
+
+    it('no-match on Wayland appends the fullscreen/region hint', async () => {
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      try {
+        mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+        mockExecFile.mockRejectedValueOnce(Object.assign(new Error('Command failed'), { code: 1, stdout: '' }));
+
+        await expect(
+          provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+        ).rejects.toThrow(
+          'Window not found: Foo (on Wayland, xdotool cannot see native Wayland windows; use fullscreen or region mode)',
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('no-match off Wayland keeps the plain message', async () => {
+      vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+      try {
+        mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+        mockExecFile.mockRejectedValueOnce(Object.assign(new Error('Command failed'), { code: 1, stdout: '' }));
+
+        await expect(
+          provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+        ).rejects.toThrow(/^Window not found: Foo$/);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('lookup failure without stderr falls back to the error message', async () => {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockRejectedValueOnce(Object.assign(new Error('boom'), { code: 2, stderr: '  ' }));
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+      ).rejects.toThrow('Window lookup failed for "Foo": boom.');
+    });
+
+    it('xdotool ENOENT at exec time still gives the not-installed error', async () => {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockRejectedValueOnce(Object.assign(new Error('spawn xdotool ENOENT'), { code: 'ENOENT' }));
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+      ).rejects.toThrow(/xdotool.*not installed/s);
+    });
+
+    it('empty xdotool output with exit 0 is a no-match', async () => {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockResolvedValueOnce({ stdout: '\n', stderr: '' });
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+      ).rejects.toThrow('Window not found: Foo');
+      expect(mockExecFile).toHaveBeenCalledTimes(1);
+    });
+
     it('throws a helpful install hint when xdotool is missing', async () => {
       // maim available but xdotool is not.
       mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim');
@@ -328,14 +446,15 @@ describe('LinuxProvider', () => {
       expect(mockExecFile).not.toHaveBeenCalledWith('scrot', expect.anything(), expect.anything());
     });
 
-    it('still swallows non-abort xdotool failures when not aborted', async () => {
+    it('a non-abort xdotool failure surfaces as the lookup-failed error, not a fall-back capture', async () => {
       mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'maim' || cmd === 'xdotool');
       const signal = new AbortController().signal;
       mockExecFile.mockRejectedValueOnce(new Error('xdotool failed')); // search
 
       await expect(
         provider.captureWindow({ outputPath: '/tmp/a.png', windowName: 'Firefox', signal })
-      ).rejects.toThrow('maim requires a window ID'); // fell back, not the xdotool error
+      ).rejects.toThrow(/Window lookup failed for "Firefox": xdotool failed/);
+      expect(mockExecFile).toHaveBeenCalledTimes(1);
     });
 
     it('still swallows a non-abort focus failure when not aborted', async () => {
