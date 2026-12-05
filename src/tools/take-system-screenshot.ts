@@ -11,7 +11,7 @@ import { getScreenshotProvider } from '../utils/screenshot-provider.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
 import { buildInlineImage, inlineEnabledFor } from '../utils/inline-image.js';
 import { savedResult } from '../utils/saved-result.js';
-import { systemOutputSchema, type SystemOutput } from './output-schemas.js';
+import { systemOutputSchema } from './output-schemas.js';
 
 // No semaphore — system screenshot tools are lightweight (< 100ms, < 10MB)
 
@@ -152,7 +152,7 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         const inlineOutcome = inlineEnabledFor('system', INLINE_POLICY)
           ? await buildInlineImage(committed.path, { signal })
           : undefined;
-        return savedResult<SystemOutput>({
+        return savedResult({
           label: 'System screenshot saved',
           path: committed.path,
           requestedPath: dest,

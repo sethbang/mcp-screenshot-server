@@ -12,7 +12,7 @@ import { makeProgress } from '../utils/progress.js';
 import { buildInlineImage, inlineEnabledFor } from '../utils/inline-image.js';
 import { savedResult } from '../utils/saved-result.js';
 import type { McpToolResponse } from '../types/index.js';
-import { webOutputSchema, type WebOutput } from './output-schemas.js';
+import { webOutputSchema } from './output-schemas.js';
 
 /**
  * Result of the capture phase. Only `saved` is ever committed to the final path;
@@ -363,7 +363,7 @@ export function registerTakeScreenshot(server: McpServer): void {
         if (!signal.aborted) reportProgress(5, 'Preparing image');
         inlineOutcome = await buildInlineImage(saved.path, { signal });
       }
-      return savedResult<WebOutput>({
+      return savedResult({
         label: 'Screenshot saved',
         path: saved.path,
         requestedPath: dest,

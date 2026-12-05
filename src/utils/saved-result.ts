@@ -9,19 +9,21 @@ import { inlineResultParts, type InlineOutcome } from './inline-image.js';
  * order is part of the contract (path, requestedPath, mimeType, bytes, inline,
  * then the tool-specific fields).
  */
-export function savedResult<T extends WebOutput | SystemOutput>(o: {
-  label: 'Screenshot saved' | 'System screenshot saved';
-  /** Where the file was actually saved. */
-  path: string;
-  /** The validated destination; reported only if the file was renamed. */
-  requestedPath: string;
-  renamed: boolean;
-  mimeType: string;
-  bytes: number;
-  inlineOutcome: InlineOutcome | undefined;
-  /** `{ url, finalUrl }` for web, `{ mode }` for system. */
-  extra: Omit<T, keyof Omit<WebOutput, 'url' | 'finalUrl'>>;
-}): McpToolResponse {
+export function savedResult(
+  o: {
+    /** Where the file was actually saved. */
+    path: string;
+    /** The validated destination; reported only if the file was renamed. */
+    requestedPath: string;
+    renamed: boolean;
+    mimeType: string;
+    bytes: number;
+    inlineOutcome: InlineOutcome | undefined;
+  } & (
+    | { label: 'Screenshot saved'; extra: Pick<WebOutput, 'url' | 'finalUrl'> }
+    | { label: 'System screenshot saved'; extra: Pick<SystemOutput, 'mode'> }
+  ),
+): McpToolResponse {
   const { inline, image, notes } = inlineResultParts(o.inlineOutcome);
   const structured = {
     path: o.path,
@@ -30,7 +32,7 @@ export function savedResult<T extends WebOutput | SystemOutput>(o: {
     bytes: o.bytes,
     inline,
     ...o.extra,
-  };
+  } satisfies WebOutput | SystemOutput;
   return okResult({
     text: `${o.label}: ${o.path}`,
     structured,
