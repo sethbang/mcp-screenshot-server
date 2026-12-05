@@ -225,6 +225,25 @@ describe('take_screenshot — real Puppeteer', () => {
     expect(result.isError).toBe(true);
   }, 30_000);
 
+  // #8: the interceptor aborts a client-side navigation to a blocked address;
+  // the call must fail instead of saving Chrome's error page as a success.
+  it.each(['/js-nav-private', '/js-nav-private-late'])(
+    'a JS navigation to a blocked address (%s) returns err and saves nothing',
+    async (route) => {
+      const name = `js-nav${route.endsWith('late') ? '-late' : ''}.png`;
+      const result = await capturedHandler({
+        url: `${server.url}${route}`,
+        outputPath: `${tmp.allowed}/${name}`,
+      }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('10.0.0.1');
+      expect(existsSync(`${tmp.allowed}/${name}`)).toBe(false);
+      expect(readdirSync(tmp.allowed).filter(f => f.startsWith('_shot-'))).toEqual([]);
+    },
+    30_000,
+  );
+
   it('follows a redirect to a safe local endpoint', async () => {
     const result = await capturedHandler({
       url: `${server.url}/redirect-ok`,

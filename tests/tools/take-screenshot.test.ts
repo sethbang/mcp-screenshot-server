@@ -63,7 +63,9 @@ vi.mock('../../src/utils/helpers.js', async (importActual) => ({
 }));
 
 vi.mock('../../src/utils/output-file.js', () => ({
-  tempPathFor: (p: string) => p.replace(/[^/]+(\.[a-z]+)$/, '_shot-tmp$1'),
+  // Like the real one: same directory, the given extension or the destination's.
+  tempPathFor: (p: string, o: { ext?: string } = {}) =>
+    p.replace(/[^/]+?(\.[A-Za-z]+)?$/, (_m, e?: string) => '_shot-tmp' + (o.ext ?? e ?? '')),
   commitOutput: vi.fn(),
 }));
 
@@ -80,7 +82,10 @@ const mockPage = {
   $: vi.fn(),
   screenshot: vi.fn(),
   url: vi.fn(),
+  mainFrame: vi.fn(),
 };
+const MAIN_FRAME = { name: 'main' };
+const CHILD_FRAME = { name: 'iframe' };
 
 const mockProcess = {
   exitCode: null as number | null,
@@ -150,6 +155,7 @@ describe('take-screenshot', () => {
     mockPage.goto.mockResolvedValue(undefined);
     mockPage.screenshot.mockResolvedValue(undefined);
     mockPage.url.mockReturnValue('https://example.com/');
+    mockPage.mainFrame.mockReturnValue(MAIN_FRAME);
     mockUnlink.mockResolvedValue(undefined);
     mockStat.mockResolvedValue({ size: 1234 } as Awaited<ReturnType<typeof stat>>);
     mockCommitOutput.mockImplementation(async (_tmp, finalPath) => ({ path: finalPath, renamed: false }));
@@ -594,6 +600,110 @@ describe('take-screenshot', () => {
 
     expect(mockProcess.kill).not.toHaveBeenCalled();
   });
+  // #8: a navigation the request interceptor aborts (a JS location change, a
+  // meta refresh, a form post to a blocked host) must fail the call, not save
+  // Chrome's error page as a success.
+  describe('blocked navigation requests (interceptor)', () => {
+    function fakeRequest(url: string, frame: object = MAIN_FRAME) {
+      return {
+        url: () => url,
+        isNavigationRequest: () => true,
+        frame: () => frame,
+        continue: vi.fn(),
+        abort: vi.fn(),
+      };
+    }
+
+    /** Emit a request through the page's 'request' listener and let it settle. */
+    async function emitRequest(req: ReturnType<typeof fakeRequest>) {
+      const call = mockPage.on.mock.calls.find(([event]) => event === 'request');
+      expect(call).toBeDefined();
+      await (call![1] as (r: unknown) => Promise<void>)(req);
+    }
+
+    it('a main-frame navigation that fails validation returns err and never captures', async () => {
+      validInputs();
+      mockValidateUrl.mockResolvedValueOnce({ valid: false, error: 'private network' });
+      const req = fakeRequest('http://10.0.0.1/');
+      mockPage.goto.mockImplementationOnce(async () => { await emitRequest(req); });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(req.abort).toHaveBeenCalledWith('blockedbyclient');
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('URL validation failed: navigation to http://10.0.0.1/ blocked: private network');
+      expect(mockPage.screenshot).not.toHaveBeenCalled();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+
+    it('reports the block even when goto() rejects because of the abort', async () => {
+      validInputs();
+      mockValidateUrl.mockResolvedValueOnce({ valid: false, error: 'private network' });
+      mockPage.goto.mockImplementationOnce(async () => {
+        await emitRequest(fakeRequest('http://10.0.0.1/'));
+        throw new Error('net::ERR_BLOCKED_BY_CLIENT at https://example.com');
+      });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('URL validation failed: navigation to http://10.0.0.1/ blocked: private network');
+    });
+
+    it('a block that lands during the capture never commits', async () => {
+      validInputs();
+      mockValidateUrl.mockResolvedValueOnce({ valid: false, error: 'private network' });
+      mockPage.screenshot.mockImplementationOnce(async () => { await emitRequest(fakeRequest('http://10.0.0.1/')); });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+
+    it('a validation error thrown for a main-frame navigation also blocks', async () => {
+      validInputs();
+      mockValidateUrl.mockRejectedValueOnce(new Error('resolver exploded'));
+      const req = fakeRequest('https://odd.example/');
+      mockPage.goto.mockImplementationOnce(async () => { await emitRequest(req); });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(req.abort).toHaveBeenCalledWith('failed');
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('https://odd.example/');
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+    });
+
+    it('an iframe navigation that fails validation is aborted but the capture succeeds', async () => {
+      validInputs();
+      mockValidateUrl.mockResolvedValueOnce({ valid: false, error: 'private network' });
+      const req = fakeRequest('http://10.0.0.1/', CHILD_FRAME);
+      mockPage.goto.mockImplementationOnce(async () => { await emitRequest(req); });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(req.abort).toHaveBeenCalledWith('blockedbyclient');
+      expect(result.isError).toBeUndefined();
+      expect(mockCommitOutput).toHaveBeenCalled();
+    });
+
+    it('a page that ends on Chrome\'s error page is a failure, not a capture', async () => {
+      validInputs();
+      mockPage.url.mockReturnValue('chrome-error://chromewebdata/');
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain('chrome-error://');
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+  });
+
   describe('structured output', () => {
     it('first text block is byte-identical: \'Screenshot saved: \' + path', async () => {
       validInputs();
@@ -683,6 +793,26 @@ describe('take-screenshot', () => {
       const commitAt = mockCommitOutput.mock.invocationCallOrder[0];
       for (const at of mockStat.mock.invocationCallOrder) expect(at).toBeLessThan(commitAt);
     });
+  });
+
+  // #7: Puppeteer picks the type from the path's extension (png, jpg/jpeg,
+  // webp) and falls back to PNG for anything else, so mimeType must too.
+  it.each([
+    ['shot.gif', 'image/png'],
+    ['shot', 'image/png'],
+    ['shot.PNG', 'image/png'],
+    ['shot.jpeg', 'image/jpeg'],
+    ['shot.JPG', 'image/jpeg'],
+    ['shot.webp', 'image/webp'],
+  ])('web: outputPath %s reports mimeType %s', async (name, mime) => {
+    const dest = `/home/user/Desktop/Screenshots/${name}`;
+    mockValidateUrl.mockResolvedValueOnce({ valid: true, resolvedIp: '93.184.216.34', hostname: 'example.com' });
+    mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: dest });
+
+    const result = await capturedHandler({ url: 'https://example.com', outputPath: dest }, makeCtx().ctx);
+
+    expect(result.isError).toBeUndefined();
+    expect(result.structuredContent.mimeType).toBe(mime);
   });
 
   describe('cancellation and progress', () => {
@@ -786,6 +916,60 @@ describe('take-screenshot', () => {
       expect(result.content[0].text).toBe('Screenshot cancelled');
       expect(mockProcess.kill).not.toHaveBeenCalled();
       expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
+    });
+
+    // D8a / #3: once the commit succeeds the file is saved; a cancel that
+    // lands after that point must not turn the call into an error or delete it.
+    it('web: a cancel during the commit keeps the saved file and returns success', async () => {
+      validInputs();
+      const ac = new AbortController();
+      mockCommitOutput.mockImplementationOnce(async (_tmp, finalPath) => {
+        ac.abort();
+        return { path: finalPath, renamed: false };
+      });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.path).toBe(DEST);
+      expect(result.content[0].text).toBe('Screenshot saved: ' + DEST);
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+
+    it('web: a cancel during inlining keeps the saved file, success with inline.reason cancelled', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      const ac = new AbortController();
+      mockBuildInlineImage.mockImplementationOnce(async () => {
+        ac.abort();
+        return { ok: false, reason: 'cancelled' };
+      });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.path).toBe(DEST);
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'cancelled' });
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+
+    // #11: progress step 5 must not be sent after the client cancelled.
+    it('web: no "Preparing image" progress after a cancel that lands during the commit', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      const ac = new AbortController();
+      mockCommitOutput.mockImplementationOnce(async (_tmp, finalPath) => {
+        ac.abort();
+        return { path: finalPath, renamed: false };
+      });
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: false, reason: 'cancelled' });
+      const { ctx, notify } = makeCtx({ progressToken: 'tok-c', signal: ac.signal });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'cancelled' });
+      expect(notify.mock.calls.map(([n]) => n.params.progress)).toEqual([1, 2, 3, 4]);
     });
 
     it('web: emits 4 capture-stage progress notifications with total 5 when a progressToken is set', async () => {

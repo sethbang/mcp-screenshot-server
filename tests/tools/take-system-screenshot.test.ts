@@ -51,7 +51,9 @@ vi.mock('node:fs/promises', () => ({
 }));
 
 vi.mock('../../src/utils/output-file.js', () => ({
-  tempPathFor: (p: string) => p.replace(/[^/]+(\.[a-z]+)$/, '_shot-tmp$1'),
+  // Like the real one: same directory, the given extension or the destination's.
+  tempPathFor: (p: string, o: { ext?: string } = {}) =>
+    p.replace(/[^/]+?(\.[A-Za-z]+)?$/, (_m, e?: string) => '_shot-tmp' + (o.ext ?? e ?? '')),
   commitOutput: vi.fn(),
 }));
 
@@ -443,6 +445,67 @@ describe('take-system-screenshot', () => {
     });
   });
 
+  // #6: the bytes written, the temp file's extension (Linux backends infer the
+  // format from it) and the reported mimeType all follow one effective format.
+  describe('effective image format', () => {
+    const DIR = '/home/user/Desktop/Screenshots';
+
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it.each([
+      ['no format, .png path', undefined, 'shot.png', 'png', '.png', 'image/png'],
+      ['no format, .jpg path', undefined, 'shot.jpg', 'jpg', '.jpg', 'image/jpeg'],
+      ['no format, .JPEG path', undefined, 'shot.JPEG', 'jpg', '.jpg', 'image/jpeg'],
+      ['no format, .webp path (PNG bytes)', undefined, 'shot.webp', 'png', '.png', 'image/png'],
+      ['no format, no extension', undefined, 'shot', 'png', '.png', 'image/png'],
+      ['format jpg, .jpg path', 'jpg', 'shot.jpg', 'jpg', '.jpg', 'image/jpeg'],
+      ['format jpg, .webp path', 'jpg', 'shot.webp', 'jpg', '.jpg', 'image/jpeg'],
+      ['format png, .PNG path', 'png', 'shot.PNG', 'png', '.png', 'image/png'],
+    ])('%s', async (_label, format, name, effective, tmpExt, mime) => {
+      const dest = `${DIR}/${name}`;
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: dest });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen', ...(format ? { format } : {}) }, makeCtx().ctx);
+
+      const tmp = `${DIR}/_shot-tmp${tmpExt}`;
+      expect(result.isError).toBeUndefined();
+      expect(mockProvider.captureFullscreen).toHaveBeenCalledWith(
+        expect.objectContaining({ outputPath: tmp, format: effective }));
+      expect(mockCommitOutput).toHaveBeenCalledWith(tmp, dest);
+      expect(result.structuredContent.mimeType).toBe(mime);
+      expect(result.structuredContent.path).toBe(dest);
+    });
+
+    it('defaults the generated file name to .png when no format is given', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: `${DIR}/system-screenshot-x.png` });
+      mockExistsSync.mockReturnValueOnce(true);
+      await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+      expect(mockValidateOutputPath.mock.calls[0][1]).toBe('system-screenshot-2024-01-01T00-00-00-000Z.png');
+    });
+
+    it.each([
+      ['jpg', 'shot.png'],
+      ['jpg', 'shot.PNG'],
+      ['png', 'shot.jpg'],
+      ['png', 'shot.jpeg'],
+    ])('format %s with %s is a validation error, before any capture', async (format, name) => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: `${DIR}/${name}` });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen', format }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toMatch(/^format "(png|jpg)" does not match the outputPath extension/);
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockProvider.captureFullscreen).not.toHaveBeenCalled();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+    });
+  });
+
   describe('cancellation', () => {
     it('system: abort during delay rejects and removes tmp', async () => {
       mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
@@ -483,6 +546,50 @@ describe('take-system-screenshot', () => {
       expect(mockUnlink).toHaveBeenCalledWith(TMP);
     });
   });
+  // D8a / #3: once the commit succeeds the file is saved; a cancel that lands
+  // after that point must not turn the call into an error or delete it.
+  describe('cancel after commit', () => {
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it('system: a cancel during the commit keeps the saved file and returns success', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const ac = new AbortController();
+      mockCommitOutput.mockImplementationOnce(async (_tmp, finalPath) => {
+        ac.abort();
+        return { path: finalPath, renamed: false };
+      });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.path).toBe(DEST);
+      expect(result.content[0].text).toBe('System screenshot saved: ' + DEST);
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+
+    it('system, policy all: a cancel during inlining keeps the file, success with inline.reason cancelled', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const ac = new AbortController();
+      mockBuildInlineImage.mockImplementationOnce(async () => {
+        ac.abort();
+        return { ok: false, reason: 'cancelled' };
+      });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.path).toBe(DEST);
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'cancelled' });
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+  });
+
   describe('inline images', () => {
     const IMAGE = { type: 'image' as const, data: 'BBBB', mimeType: 'image/jpeg' };
 

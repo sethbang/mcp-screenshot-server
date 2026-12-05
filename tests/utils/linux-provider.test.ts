@@ -349,4 +349,45 @@ describe('LinuxProvider', () => {
       expect(mockExecFile).toHaveBeenCalledWith('scrot', ['-u', '/tmp/a.png'], { signal });
     });
   });
+
+  // #6: the system tool passes the effective format and gives the temp file
+  // the matching extension. maim, scrot, import and spectacle pick the format
+  // from that extension; grim needs -t; gnome-screenshot always writes PNG.
+  describe('JPEG output', () => {
+    async function use(backend: string) {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === backend);
+      await provider.isAvailable();
+    }
+
+    it('grim gets -t jpeg for fullscreen and region', async () => {
+      await use('grim');
+      await provider.captureFullscreen({ outputPath: '/tmp/t.jpg', format: 'jpg' });
+      await provider.captureRegion({ outputPath: '/tmp/t.jpg', format: 'jpg', x: 1, y: 2, width: 3, height: 4 });
+      expect(mockExecFile).toHaveBeenCalledWith('grim', ['-t', 'jpeg', '/tmp/t.jpg'], { signal: undefined });
+      expect(mockExecFile).toHaveBeenCalledWith('grim', ['-t', 'jpeg', '-g', '1,2 3x4', '/tmp/t.jpg'], { signal: undefined });
+    });
+
+    it('grim keeps its PNG default argv for png', async () => {
+      await use('grim');
+      await provider.captureFullscreen({ outputPath: '/tmp/t.png', format: 'png' });
+      expect(mockExecFile).toHaveBeenCalledWith('grim', ['/tmp/t.png'], { signal: undefined });
+    });
+
+    it('gnome-screenshot refuses jpg instead of writing PNG bytes', async () => {
+      await use('gnome-screenshot');
+      await expect(provider.captureFullscreen({ outputPath: '/tmp/t.jpg', format: 'jpg' }))
+        .rejects.toThrow(/gnome-screenshot only writes PNG/);
+      await expect(provider.captureWindow({ outputPath: '/tmp/t.jpg', format: 'jpg', windowId: 5 }))
+        .rejects.toThrow(/gnome-screenshot only writes PNG/);
+      expect(mockExecFile).not.toHaveBeenCalledWith('gnome-screenshot', expect.anything(), expect.anything());
+    });
+
+    it.each(['maim', 'scrot', 'import'])('%s takes the format from the .jpg temp path', async (backend) => {
+      await use(backend);
+      await provider.captureFullscreen({ outputPath: '/tmp/t.jpg', format: 'jpg' });
+      const call = mockExecFile.mock.calls.find(([cmd]) => cmd === backend);
+      expect(call![1]).toContain('/tmp/t.jpg');
+    });
+  });
 });
+

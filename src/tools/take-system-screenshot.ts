@@ -5,13 +5,26 @@ import { stat, unlink } from 'node:fs/promises';
 import { defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
 import { ALLOWED_OUTPUT_DIRS, INLINE_POLICY } from '../config/index.js';
 import { validateOutputPath } from '../validators/path.js';
-import { okResult, err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
+import { extname } from 'node:path';
+import { okResult, err, timestamp, ensureDir } from '../utils/helpers.js';
 import { getScreenshotProvider } from '../utils/screenshot-provider.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
 import { buildInlineImage, inlineEnabledFor, inlineResultParts } from '../utils/inline-image.js';
 import { systemOutputSchema } from './output-schemas.js';
 
 // No semaphore — system screenshot tools are lightweight (< 100ms, < 10MB)
+
+type ImageFormat = 'png' | 'jpg';
+
+/** The image format a path's extension names, if it is one this tool writes. */
+function formatOfExtension(p: string): ImageFormat | undefined {
+  const ext = extname(p).toLowerCase();
+  if (ext === '.png') return 'png';
+  if (ext === '.jpg' || ext === '.jpeg') return 'jpg';
+  return undefined;
+}
+
+const MIME_BY_FORMAT: Record<ImageFormat, string> = { png: 'image/png', jpg: 'image/jpeg' };
 
 export function registerTakeSystemScreenshot(server: McpServer): void {
   server.registerTool(
@@ -43,12 +56,18 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
           .describe('Region {x,y,width,height}'),
         display: z.number().int().min(1).optional().describe('Display number'),
         includeCursor: z.boolean().optional().describe('Include cursor'),
-        format: z.enum(['png', 'jpg']).optional().describe('Image format (png or jpg)'),
+        format: z
+          .enum(['png', 'jpg'])
+          .optional()
+          .describe('Image format (png or jpg). Defaults to the outputPath extension (.png, .jpg, .jpeg), else png; must not contradict it'),
         delay: z.number().min(0).max(10).optional().describe('Delay seconds'),
         outputPath: z
           .string()
           .optional()
-          .describe('Absolute path, or relative to home dir'),
+          .describe(
+            'File path, absolute or relative to the default output directory (~/Documents/screenshots, or SCREENSHOT_OUTPUT_DIR). ' +
+            'Must name a file (e.g. desktop.png), not a directory'
+          ),
       }),
       outputSchema: systemOutputSchema,
     },
@@ -72,26 +91,37 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         // Get the platform-appropriate screenshot provider
         const provider = await getScreenshotProvider();
 
-        const ext = format || 'png';
-
         // Security: Validate output path (path traversal prevention)
         const pathValidation = await validateOutputPath(
           custom,
-          `system-screenshot-${timestamp()}.${ext}`,
+          `system-screenshot-${timestamp()}.${format || 'png'}`,
           { allowedOutputDirs: ALLOWED_OUTPUT_DIRS, defaultOutDir }
         );
         if (!pathValidation.valid) {
           return err(`Output path validation failed: ${pathValidation.error}`);
         }
         const dest = pathValidation.path!;
+        // One effective format drives the bytes written, the temp file's
+        // extension and the reported mimeType: `format`, else a .png/.jpg/.jpeg
+        // extension, else PNG. A conflicting pair is refused rather than guessed.
+        const extFormat = formatOfExtension(dest);
+        if (format && extFormat && format !== extFormat) {
+          return err(
+            `format "${format}" does not match the outputPath extension "${extname(dest)}"; ` +
+            `drop format or use a .${format} file name`
+          );
+        }
+        const effectiveFormat: ImageFormat = format ?? extFormat ?? 'png';
         ensureDir(dest);
         // D6: the native tool writes a temp file in the validated directory; it is
         // committed to `dest` (or a free variant) without overwriting anything.
-        tmp = tempPathFor(dest);
+        // The temp extension is the effective format's: Linux backends infer the
+        // format from it, and an odd extension (.webp, none, .JPG) breaks some.
+        tmp = tempPathFor(dest, { ext: `.${effectiveFormat}` });
 
         const captureOpts = {
           outputPath: tmp,
-          format: format as 'png' | 'jpg' | undefined,
+          format: effectiveFormat,
           includeCursor,
           delay,
           display,
@@ -125,7 +155,7 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         const structured = {
           path: committed.path,
           ...(committed.renamed ? { requestedPath: dest } : {}),
-          mimeType: mimeTypeForPath(committed.path),
+          mimeType: MIME_BY_FORMAT[effectiveFormat],
           bytes: size,
           inline,
           mode,

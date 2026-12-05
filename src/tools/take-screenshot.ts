@@ -21,6 +21,15 @@ type CaptureOutcome =
   | { kind: 'saved'; finalUrl: string }
   | { kind: 'error'; response: McpToolResponse };
 
+/**
+ * What Puppeteer wrote: it takes the type from the path's extension (png,
+ * jpg/jpeg, webp) and writes PNG for any other extension or none.
+ */
+function webMimeType(p: string): string {
+  const mime = mimeTypeForPath(p);
+  return mime === 'application/octet-stream' ? 'image/png' : mime;
+}
+
 /** Progress stages (D9); stage 5, preparing image, is only sent when inlining. */
 const PROGRESS_TOTAL = 5;
 
@@ -63,7 +72,13 @@ export function registerTakeScreenshot(server: McpServer): void {
         selector: z.string().optional().describe('CSS selector for element'),
         waitForSelector: z.string().optional().describe('Wait for selector'),
         waitForTimeout: z.number().min(0).max(30000).optional().describe('Delay in ms'),
-        outputPath: z.string().optional().describe('Absolute path, or relative to home dir'),
+        outputPath: z
+          .string()
+          .optional()
+          .describe(
+            'File path, absolute or relative to the default output directory (~/Documents/screenshots, or SCREENSHOT_OUTPUT_DIR). ' +
+            'Must name a file (e.g. page.png), not a directory. Extension sets the format: .jpg/.jpeg, .webp, otherwise PNG.'
+          ),
       }),
       outputSchema: webOutputSchema,
     },
@@ -116,6 +131,10 @@ export function registerTakeScreenshot(server: McpServer): void {
       // Set once the file is committed; the result is built after finally{},
       // when the browser is dead and the Puppeteer permit is back (D8a).
       let saved: { path: string; renamed: boolean; size: number; finalUrl: string } | undefined;
+      // Set when a navigation fails the SSRF checks: the request interceptor
+      // aborted a main-frame navigation, or a navigation response connected to
+      // a blocked address. Any capture is then discarded, never committed.
+      let blockedNavigation: string | undefined;
       let stopRace!: (reason: Error) => void;
       const stopped = new Promise<never>((_, reject) => { stopRace = reject; });
       // Once the race has lost, stopped's rejection has no other listener
@@ -174,8 +193,17 @@ export function registerTakeScreenshot(server: McpServer): void {
         // would bypass the initial URL validation and --host-resolver-rules pin.
         await page.setRequestInterception(true);
         page.on('request', async (req) => {
+          // A main-frame navigation the checks refuse leaves Chrome on its error
+          // page; record it so the call fails rather than saving that page.
+          // (A blocked iframe is just left empty, as before.)
+          const block = (reason: string): void => {
+            if (!blockedNavigation && req.frame() === page.mainFrame()) {
+              blockedNavigation = `navigation to ${req.url()} blocked: ${reason}`;
+            }
+          };
           try {
-            // Only validate navigation requests (initial load + redirects).
+            // Only validate navigation requests (initial load, redirects, and
+            // client-side navigations such as a script setting location).
             // Subresource requests (images, scripts, etc.) are allowed through
             // since blocking them would break most pages, and the primary SSRF
             // threat is navigation-level redirects to internal services.
@@ -189,6 +217,7 @@ export function registerTakeScreenshot(server: McpServer): void {
               // Validate redirect target against SSRF rules
               const redirectValidation = await validateUrl(reqUrl, { allowLocal: ALLOW_LOCAL });
               if (!redirectValidation.valid) {
+                block(redirectValidation.error ?? 'failed URL validation');
                 req.abort('blockedbyclient');
                 return;
               }
@@ -199,6 +228,7 @@ export function registerTakeScreenshot(server: McpServer): void {
           } catch {
             // If validation throws unexpectedly, abort the request rather than
             // leaving it dangling (which would hang page navigation until timeout).
+            if (req.isNavigationRequest()) block('could not be validated');
             try { req.abort('failed'); } catch { /* request may already be handled */ }
           }
         });
@@ -209,7 +239,6 @@ export function registerTakeScreenshot(server: McpServer): void {
         // lookup with an internal address. Check the address Chromium actually
         // connected to for every navigation response (redirect hops included)
         // and refuse to return a screenshot if any of them is blocked.
-        let blockedNavigation: string | undefined;
         page.on('response', (res) => {
           if (blockedNavigation || !res.request().isNavigationRequest()) return;
           const { ip } = res.remoteAddress();
@@ -220,15 +249,25 @@ export function registerTakeScreenshot(server: McpServer): void {
           }
         });
 
+        // Why this capture must not be committed, if anything: a blocked
+        // navigation, or a page left on Chrome's error page.
+        const navigationFailure = (): string | undefined => {
+          if (blockedNavigation) return `URL validation failed: ${blockedNavigation}`;
+          const current = page.url();
+          if (current.startsWith('chrome-error://')) {
+            return `Navigation failed: the page ended on Chrome's error page (${current})`;
+          }
+          return undefined;
+        };
+
         progress(2, 'Navigating');
         await page.goto(url, { waitUntil: 'networkidle0', timeout: 30000 });
         progress(3, 'Waiting for page');
         if (waitForSelector) await page.waitForSelector(waitForSelector, { timeout: 30000 });
         if (waitForTimeout) await new Promise(r => setTimeout(r, waitForTimeout));
 
-        if (blockedNavigation) {
-          return { kind: 'error', response: err(`URL validation failed: ${blockedNavigation}`) };
-        }
+        const beforeCapture = navigationFailure();
+        if (beforeCapture) return { kind: 'error', response: err(beforeCapture) };
 
         ensureDir(dest);
 
@@ -248,9 +287,8 @@ export function registerTakeScreenshot(server: McpServer): void {
         }
         // A navigation may have completed while the capture was in progress.
         // Never commit: finally{} removes the temp file.
-        if (blockedNavigation) {
-          return { kind: 'error', response: err(`URL validation failed: ${blockedNavigation}`) };
-        }
+        const afterCapture = navigationFailure();
+        if (afterCapture) return { kind: 'error', response: err(afterCapture) };
         return { kind: 'saved', finalUrl: page.url() };
       };
 
@@ -283,6 +321,9 @@ export function registerTakeScreenshot(server: McpServer): void {
       } catch (e) {
         // After an abort, which promise rejects first is not guaranteed.
         if (signal.aborted) return err('Screenshot cancelled');
+        // goto() usually rejects (ERR_BLOCKED_BY_CLIENT) when the interceptor
+        // aborts the navigation; report the reason, not the symptom.
+        if (blockedNavigation) return err(`URL validation failed: ${blockedNavigation}`);
         return err(`Screenshot error: ${e instanceof Error ? e.message : e}`);
       } finally {
         clearTimeout(deadlineTimer);
@@ -310,14 +351,16 @@ export function registerTakeScreenshot(server: McpServer): void {
       // Chromium slot, and its failures are reported in inline.reason.
       let inlineOutcome;
       if (inlineEnabledFor('web', INLINE_POLICY)) {
-        reportProgress(5, 'Preparing image');
+        // The abort listener is gone by now, so check the signal itself: a
+        // cancel that landed during the commit gets no further progress.
+        if (!signal.aborted) reportProgress(5, 'Preparing image');
         inlineOutcome = await buildInlineImage(saved.path, { signal });
       }
       const { inline, image, notes } = inlineResultParts(inlineOutcome);
       const structured = {
         path: saved.path,
         ...(saved.renamed ? { requestedPath: dest } : {}),
-        mimeType: mimeTypeForPath(saved.path),
+        mimeType: webMimeType(saved.path),
         bytes: saved.size,
         inline,
         url,

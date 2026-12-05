@@ -68,6 +68,16 @@ export function createTestServer(): Promise<TestServer> {
       } else if (url === '/redirect-evil') {
         res.writeHead(302, { Location: 'http://169.254.169.254/' });
         res.end();
+      } else if (url === '/js-nav-private') {
+        // Client-side navigation to a blocked address, while the page parses.
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><body>JS nav<script>location.href = 'http://10.0.0.1/';</script></body></html>`);
+      } else if (url === '/js-nav-private-late') {
+        // The same, after load (inside the networkidle0 wait).
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><body>JS nav late<script>
+          addEventListener('load', () => setTimeout(() => { location.href = 'http://10.0.0.1/'; }, 100));
+        </script></body></html>`);
       } else if (url === '/redirect-private') {
         res.writeHead(302, { Location: 'http://10.0.0.1/' });
         res.end();
