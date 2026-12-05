@@ -84,9 +84,10 @@ Puppeteer's request interception validates every navigation request — main-fra
 - The original validated URL passes through without re-validation
 - Any other navigation target is validated through the full [`validateUrl()`](../src/validators/url.ts) pipeline
 - Blocked navigations are aborted with `blockedbyclient`
+- A blocked **main-frame** navigation also fails the call (`URL validation failed: navigation to <url> blocked: <reason>`) and nothing is committed. A blocked **iframe** is only aborted (left blank) and the capture proceeds, deliberately, so ad-blocking DNS (0.0.0.0) on third-party frames does not fail the capture. A navigation whose validation throws is aborted with `failed` and treated the same way.
 - Sub-resource requests (images, scripts, CSS, `fetch()`) are allowed through unvalidated, because blocking them would break most pages. This is a real gap, not a lesser risk: see [Residual Risk](#residual-risk) and [Inline Images](#inline-images)
 
-**Connected-address check.** `--host-resolver-rules` is fixed at launch and pins only the original hostname, so Chromium resolves redirect and iframe hostnames itself, *after* the Node-side check. A rebinding DNS server can answer Node with a public address and Chromium with an internal one. To catch this, the tool inspects the address Chromium actually connected to (`HTTPResponse.remoteAddress()`) for every navigation response, including each redirect hop, and checks it against the same policy. If any is blocked, no screenshot is returned: the capture fails before the screenshot is taken, and a capture written while a late navigation was in flight stays in its temp file, which is removed without ever being committed to the requested path (see [SEC-004](#sec-004-path-traversal-prevention)). A navigation started by page script to a blocked address is aborted by the interceptor and also fails the call, rather than saving Chrome's error page.
+**Connected-address check.** `--host-resolver-rules` is fixed at launch and pins only the original hostname, so Chromium resolves redirect and iframe hostnames itself, *after* the Node-side check. A rebinding DNS server can answer Node with a public address and Chromium with an internal one. To catch this, the tool inspects the address Chromium actually connected to (`HTTPResponse.remoteAddress()`) for every navigation response, including each redirect hop, and checks it against the same policy. If any is blocked, no screenshot is returned: the capture fails before the screenshot is taken, and a capture written while a late navigation was in flight stays in its temp file, which is removed without ever being committed to the requested path (see [SEC-004](#sec-004-path-traversal-prevention)). A main-frame navigation started by page script to a blocked address is aborted by the interceptor and fails the call, and so does any capture whose page ends on `chrome-error://` (including an HTTP error with an empty body), rather than saving Chrome's error page.
 
 ### Residual Risk
 
@@ -141,11 +142,11 @@ Allowed directories themselves are also resolved via `realpath()` for consistent
 
 - **Null byte injection** — Paths containing `\x00` or `%00` are rejected
 - **Relative paths** — Resolved against the default output directory, not the current working directory
-- **Directories** — An `outputPath` that is an existing directory, including an allowed root itself, is rejected with a clear error. The output must be a file name
+- **Directories** — An `outputPath` that is an existing directory (an allowed root, a subdirectory, `.`, `..`, or a symlink to a directory), or that ends in `/` or `\` (even if it does not exist), is rejected with `outputPath is a directory; give a file name`. A directory outside the allowed roots still gets the allowlist error, so existence outside the roots is not revealed. As defence in depth, `tempPathFor`/`commitOutput` refuse any name whose directory differs from the destination's.
 
 ### Temp File and Exclusive Commit
 
-No backend writes to the requested path. Each capture is written to a random `_shot-<hex>` temp file in the validated directory, with the same extension. Only a successful, unblocked, uncancelled capture is committed:
+No backend writes to the requested path. Each capture is written to a random `_shot-<hex>` temp file in the validated directory, with the destination's extension for web captures (Puppeteer infers the format from it) and the effective format's extension (`.png` or `.jpg`) for system captures. Only a successful, unblocked, uncancelled capture is committed:
 
 - The commit copies the temp file with `COPYFILE_EXCL`, which fails with `EEXIST` if anything already exists at the destination. On `EEXIST` it tries `name-1.ext`, `name-2.ext` and so on, up to 1000, and then fails.
 - **No overwrite.** An existing file is never replaced. The result reports the path actually used, plus `requestedPath` when a rename happened.

@@ -47,7 +47,9 @@ export async function validateOutputPath(
   // A trailing separator names a directory, even one that does not exist yet
   // (resolve() would strip it and turn `newdir/` into a file called `newdir`).
   if (/[\\/]$/.test(customPath.trim())) {
-    return { valid: false, error: directoryError(customPath.trim().replace(/[\\/]+$/, '')) };
+    const dir = customPath.trim().replace(/[\\/]+$/, '');
+    const abs = dir === '' ? resolve(customPath.trim()) : resolve(config.defaultOutDir, dir);
+    return { valid: false, error: directoryError(abs) };
   }
 
   // First resolve to absolute form

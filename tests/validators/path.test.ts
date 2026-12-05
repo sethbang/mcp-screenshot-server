@@ -186,6 +186,13 @@ describe('validateOutputPath — directories are rejected', () => {
     expect(result.error).toContain('outputPath is a directory');
   });
 
+  it('builds the example from the resolved directory, not the raw input', async () => {
+    const result = await validateOutputPath('~/', 'default.png', DIR_CONFIG, fs);
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain(path.join(DEFAULT_DIR, '~', 'shot.png'));
+    expect(result.error).not.toContain('(e.g. ~/shot.png)');
+  });
+
   it('still accepts a file inside an existing subdirectory', async () => {
     const result = await validateOutputPath(path.join(SUB, 'a.png'), 'default.png', DIR_CONFIG, fs);
     expect(result).toEqual({ valid: true, path: path.join(SUB, 'a.png') });

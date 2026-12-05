@@ -249,19 +249,25 @@ export function registerTakeScreenshot(server: McpServer): void {
           }
         });
 
+        let mainStatus: number | undefined;
+
         // Why this capture must not be committed, if anything: a blocked
         // navigation, or a page left on Chrome's error page.
         const navigationFailure = (): string | undefined => {
           if (blockedNavigation) return `URL validation failed: ${blockedNavigation}`;
           const current = page.url();
           if (current.startsWith('chrome-error://')) {
-            return `Navigation failed: the page ended on Chrome's error page (${current})`;
+            const detail = mainStatus !== undefined && mainStatus >= 400
+              ? `HTTP ${mainStatus} with an empty body`
+              : current;
+            return `Navigation failed: the page ended on Chrome's error page (${detail})`;
           }
           return undefined;
         };
 
         progress(2, 'Navigating');
-        await page.goto(url, { waitUntil: 'networkidle0', timeout: 30000 });
+        const mainResponse = await page.goto(url, { waitUntil: 'networkidle0', timeout: 30000 });
+        mainStatus = mainResponse?.status();
         progress(3, 'Waiting for page');
         if (waitForSelector) await page.waitForSelector(waitForSelector, { timeout: 30000 });
         if (waitForTimeout) await new Promise(r => setTimeout(r, waitForTimeout));

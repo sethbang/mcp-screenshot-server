@@ -92,9 +92,9 @@ Both semaphores are taken with `tryAcquire()`, never the blocking `acquire()`. W
 
 ### Capture to Temp, Then Exclusive Commit
 
-Backends never write to the final path. `tempPathFor()` picks a random `_shot-<hex>` name in the validated directory, with the same extension (not dot-prefixed, because macOS `screencapture` refuses to write hidden files). After a successful capture, `commitOutput()` copies the temp file to the requested path with `COPYFILE_EXCL`. On `EEXIST` it tries `name-1.ext`, `name-2.ext` and so on, up to 1000. `COPYFILE_EXCL` does not follow a symlink at the destination, so an existing file or symlink is never overwritten. The temp file is always unlinked, in `finally`. When a rename happens, the result reports `requestedPath` alongside `path`.
+Backends never write to the final path. `tempPathFor()` picks a random `_shot-<hex>` name in the validated directory, with the destination's extension for web captures (Puppeteer infers the format from it) and the effective format's extension (`.png` or `.jpg`) for system captures (not dot-prefixed, because macOS `screencapture` refuses to write hidden files). After a successful capture, `commitOutput()` copies the temp file to the requested path with `COPYFILE_EXCL`. On `EEXIST` it tries `name-1.ext`, `name-2.ext` and so on, up to 1000. `COPYFILE_EXCL` does not follow a symlink at the destination, so an existing file or symlink is never overwritten. The temp file is always unlinked, in `finally`. When a rename happens, the result reports `requestedPath` alongside `path`.
 
-An `outputPath` that names an existing directory is rejected, so the temp file and the committed file always land in the validated directory.
+An `outputPath` that names an existing directory, or any path ending in `/` or `\`, is rejected, so the temp file and the committed file always land in the validated directory.
 
 ### Inline Images
 
@@ -128,13 +128,14 @@ The default output directory (`~/Documents/screenshots`, or `SCREENSHOT_OUTPUT_D
  5. if cancelled → return; puppeteerSemaphore.tryAcquire() → reject at once if full (SEC-005)
  6. Race capture() against the 120 s deadline and the client's abort signal:
       progress 1  puppeteer.launch({ args: [--host-resolver-rules=...] })
-                  page.setRequestInterception(true)   → navigation requests re-validated
+                  page.setRequestInterception(true)   → navigation requests re-validated; a refused main-frame
+                                                        navigation sets blockedNavigation (a refused iframe is only aborted)
                   page.on('response')                  → connected-address check (blockedNavigation)
       progress 2  page.goto(url)
       progress 3  waitForSelector / waitForTimeout
-                  blockedNavigation? → error
+                  blockedNavigation, or page.url() is chrome-error:// → error
       progress 4  page.screenshot({ path: tmp })  (or element.screenshot)
-                  blockedNavigation? → error (never committed)
+                  blockedNavigation, or page.url() is chrome-error:// → error (never committed)
  7. stat(tmp)
  8. if cancelled → error, no final file
  9. commitOutput(tmp, dest)          → COPYFILE_EXCL, name-1 … name-1000 on EEXIST
@@ -142,12 +143,13 @@ finally:
     close the browser (SIGKILL on timeout or cancel, or if close() takes over 5 s;
     a pending launch is awaited and then killed), puppeteerSemaphore.release(),
     unlink(tmp)
-10. If SCREENSHOT_INLINE covers web: progress 5, buildInlineImage(committed path)
+    (a goto() rejection caused by a block is reported as `URL validation failed: …`)
+10. If SCREENSHOT_INLINE covers web: progress 5 (not sent after a cancel or timeout), buildInlineImage(committed path)
     → inlineSemaphore.tryAcquire() (else reason "busy"), 10 s timeout, honours the abort signal
 11. Return the result: text block, optional image block, notes, structuredContent
 ```
 
-An `outputPath` that is an existing directory is rejected before any capture. Progress notifications are sent only when the client supplied a progress token; stages 1–4 stop once the capture is abandoned. A blocked navigation, including one started by page script, fails the call and leaves no final file. Once the file is committed, nothing turns the result into an error: a cancel that lands during the inline step only sets `inline.reason` to `cancelled`. `mimeType` is `image/jpeg` or `image/webp` for those extensions, and `image/png` otherwise, because Puppeteer writes PNG for any other extension.
+An `outputPath` that is an existing directory, or any path ending in `/` or `\`, is rejected before any capture. Progress notifications are sent only when the client supplied a progress token; none is sent after a cancel or timeout, including stage 5. A blocked main-frame navigation (redirect or script) fails the call, as does a page that ends on `chrome-error://` (an HTTP error with an empty body fails with its status named); a blocked iframe is left blank. Neither leaves a final file. Once the file is committed, nothing turns the result into an error: a cancel that lands during the inline step only sets `inline.reason` to `cancelled`. `mimeType` is `image/jpeg` or `image/webp` for those extensions, and `image/png` otherwise, because Puppeteer writes PNG for any other extension.
 
 ### `take_system_screenshot` Flow
 
@@ -155,7 +157,7 @@ An `outputPath` that is an existing directory is rejected before any capture. Pr
 1. ensureDefaultDirectory()
 2. getScreenshotProvider()    → detect OS, probe for available tools, cache provider
 3. validateOutputPath(path)   → path traversal check + symlink resolution
-4. tmp = tempPathFor(dest)
+4. (after format resolution) tmp = tempPathFor(dest, { ext: '.png' | '.jpg' })
 5. Delegate to the provider (the abort signal is passed through to execFile and the delay sleep):
    - fullscreen → provider.captureFullscreen()
    - window     → provider.captureWindow()  (resolves window name/ID per platform)
@@ -168,7 +170,7 @@ An `outputPath` that is an existing directory is rejected before any capture. Pr
 finally: unlink(tmp)
 ```
 
-Before capture, the tool works out the format: `format` if given, else a `.png`/`.jpg`/`.jpeg` extension, else PNG. A `format` that conflicts with the extension is rejected, and so is an `outputPath` that is an existing directory. There is no semaphore around native capture. A cancel acts as soon as it can: the running native tool is killed and no final file is written. On macOS, a window-by-name lookup (`swift`) runs to completion first, and the cancel takes effect when the capture would start.
+Before capture, the tool works out the format: `format` if given, else a `.png`/`.jpg`/`.jpeg` extension, else PNG. A `format` that conflicts with the extension is rejected, and so is an `outputPath` that is an existing directory, or any path ending in `/` or `\`. The temp file gets the effective format's extension, which is how maim/scrot/import/gnome-screenshot/spectacle pick the format; grim is given `-t jpeg`, screencapture `-t <format>`, Windows `ImageFormat::Png|Jpeg`. There is no semaphore around native capture. A cancel acts as soon as it can: the running native tool is killed and no final file is written. On macOS, a window-by-name lookup (`swift`) runs to completion first, and the cancel takes effect when the capture would start.
 
 #### Platform Provider Dispatch
 

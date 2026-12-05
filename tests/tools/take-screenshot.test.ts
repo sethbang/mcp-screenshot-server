@@ -702,6 +702,19 @@ describe('take-screenshot', () => {
       expect(mockCommitOutput).not.toHaveBeenCalled();
       expect(mockUnlink).toHaveBeenCalledWith(TMP);
     });
+    it('includes the main-frame HTTP status when the page ends on Chrome\'s error page', async () => {
+      validInputs();
+      mockPage.goto.mockResolvedValueOnce({ status: () => 500 });
+      mockPage.url.mockReturnValue('chrome-error://chromewebdata/');
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain(
+        "Navigation failed: the page ended on Chrome's error page (HTTP 500 with an empty body)",
+      );
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+    });
   });
 
   describe('structured output', () => {

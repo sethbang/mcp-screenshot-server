@@ -139,7 +139,7 @@ Captures a web page (or a specific element) via a headless Puppeteer browser.
 | `selector`        | string  | —        | CSS selector to capture a specific element        |
 | `waitForSelector` | string  | —        | Wait for this selector before capturing          |
 | `waitForTimeout`  | number  | —        | Delay in milliseconds (0–30000)                  |
-| `outputPath`      | string  | —        | Output file path: absolute, or relative to the default output directory (`~/Documents/screenshots` or `SCREENSHOT_OUTPUT_DIR`). Must be a file, not a directory |
+| `outputPath`      | string  | —        | Output file path: absolute, or relative to the default output directory (`~/Documents/screenshots` or `SCREENSHOT_OUTPUT_DIR`). Must be a file, not a directory; a path ending in `/` or `\` counts as a directory. The extension sets the format: `.jpg`/`.jpeg`, `.webp`, otherwise PNG (reported as `image/png`). |
 
 **Example prompt:**
 > Take a screenshot of https://example.com at 1920x1080
@@ -158,7 +158,7 @@ Captures the desktop, a specific application window, or a screen region using na
 | `includeCursor` | boolean | —        | Include the mouse cursor in the capture                  |
 | `format`        | enum    | —        | `png` or `jpg`. Defaults to the `outputPath` extension (`.png`, `.jpg`, `.jpeg`), else `png`. A `format` that conflicts with the extension is rejected |
 | `delay`         | number  | —        | Capture delay in seconds (0–10)                          |
-| `outputPath`    | string  | —        | Output file path: absolute, or relative to the default output directory (`~/Documents/screenshots` or `SCREENSHOT_OUTPUT_DIR`). Must be a file, not a directory |
+| `outputPath`    | string  | —        | Output file path: absolute, or relative to the default output directory (`~/Documents/screenshots` or `SCREENSHOT_OUTPUT_DIR`). Must be a file, not a directory; a path ending in `/` or `\` counts as a directory. |
 
 #### Cross-Platform Feature Support
 
@@ -220,7 +220,7 @@ This server implements multiple layers of security hardening:
 
 | ID      | Threat                | Mitigation                                                                                  |
 |---------|-----------------------|---------------------------------------------------------------------------------------------|
-| SEC-001 | SSRF / DNS rebinding  | URLs validated against blocked IP ranges; DNS resolved pre-request with IP pinning via `--host-resolver-rules`; navigation redirects re-validated |
+| SEC-001 | SSRF / DNS rebinding  | URLs validated against blocked IP ranges; DNS resolved pre-request with IP pinning via `--host-resolver-rules`; navigation requests re-validated; a blocked main-frame navigation or a page left on Chrome's error page (including an HTTP error with an empty body) fails the call (a blocked iframe is left blank) |
 | SEC-003 | Command injection     | All subprocesses use `execFile` (no shell); app names validated against `SAFE_APP_NAME_PATTERN` |
 | SEC-004 | Path traversal        | Output paths validated with `fs.realpath()` symlink resolution; restricted to allowed directories; directories rejected; existing files never overwritten |
 | SEC-005 | Denial of service     | Concurrent Puppeteer instances limited to 3 via semaphore; 120 s hard deadline per call, after which the browser is killed and the slot freed; inline image work limited to 2 concurrent jobs with a 10 s timeout |
