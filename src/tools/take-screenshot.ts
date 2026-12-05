@@ -105,7 +105,14 @@ export function registerTakeScreenshot(server: McpServer): void {
       const dest = pathValidation.path!;
       // D6: the browser writes a temp file in the validated directory; only a
       // successful, unblocked capture is committed to `dest` (or a free variant).
-      const tmp = tempPathFor(dest);
+      // It can throw (it refuses a path outside `dest`'s directory), so it gets its
+      // own try/catch: that returns a tool error before any permit is taken.
+      let tmp: string;
+      try {
+        tmp = tempPathFor(dest);
+      } catch (e) {
+        return err(`Screenshot error: ${e instanceof Error ? e.message : e}`);
+      }
 
       // SEC-005: DoS Protection - Limit concurrent Puppeteer instances
       // Try to acquire a permit without waiting. If at capacity, reject immediately
