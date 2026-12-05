@@ -8,7 +8,7 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
@@ -218,8 +218,11 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
     it('control: the payload does execute under the old quote-doubling escape', async () => {
       // Proves the payloads below are real exploits on this PowerShell, so their
       // markers staying absent means the fix works, not that the payload is inert.
+      // Same shape as the output-path test: the payload is a directory component.
+      // The $(...) runs while PowerShell builds the string, before WriteAllText
+      // fails on the missing directory.
       const { payload, marker } = injection('control');
-      const path = join(dir, `ctrl${RIGHT_SINGLE}+${payload}+${RIGHT_SINGLE}.txt`);
+      const path = join(dir, `ctrl${RIGHT_SINGLE}+${payload}+${RIGHT_SINGLE}`, 'x.txt');
       const oldEscaped = path.replace(/'/g, "''"); // the removed escapePath()
       await runPowerShell(`[System.IO.File]::WriteAllText('${oldEscaped}', 'x')`).catch(() => {});
 
@@ -228,7 +231,12 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
 
     it('saves to the literal outputPath without executing it', async () => {
       const { payload, marker } = injection('output-path');
-      const dest = join(dir, `x${RIGHT_SINGLE}+${payload}+${LEFT_SINGLE}.png`);
+      // The payload must sit in a DIRECTORY name: the tool captures to a generated
+      // temp file (tempPathFor keeps only the directory and extension), so only the
+      // directory part of outputPath reaches SS_OUTPUT_PATH and PowerShell.
+      const sub = join(dir, `x${RIGHT_SINGLE}+${payload}+${LEFT_SINGLE}`);
+      await mkdir(sub);
+      const dest = join(sub, 'x.png');
       const result = await capturedHandler({
         mode: 'region',
         region: { x: 0, y: 0, width: 10, height: 10 },
