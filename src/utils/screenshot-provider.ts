@@ -11,11 +11,17 @@ export const execFileAsync = promisify(execFile);
 
 export interface CaptureOptions {
   outputPath: string;
+  /** Image format to write. The system tool always sets it; absent means PNG. */
   format?: 'png' | 'jpg';
   includeCursor?: boolean;
   delay?: number;
   display?: number;
-  /** Aborts the capture: kills the child process and any pending delay. */
+  /**
+   * Aborts the capture: kills the capture child process and any pending delay
+   * (and, on Linux, the xdotool lookups). Not covered: the macOS window-by-name
+   * lookup (`swift`), which runs to completion; the capture after it then
+   * starts already aborted and is killed at once.
+   */
   signal?: AbortSignal;
 }
 

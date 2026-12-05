@@ -16,7 +16,8 @@ export function createServer(): McpServer {
         'tools/list': { ttlMs: 3_600_000, cacheScope: 'public' },
         'server/discover': { ttlMs: 3_600_000, cacheScope: 'private' },
       },
-      // Largest real input is 14 elements (10 top-level + 4 in region).
+      // Largest real input is 13 elements: take_system_screenshot's 9 top-level
+      // fields + 4 in region.
       maxToolInputElements: 64,
     },
   );

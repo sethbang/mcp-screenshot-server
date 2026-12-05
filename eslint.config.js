@@ -13,7 +13,7 @@ export default [
         {
           selector: "NewExpression[callee.name='Semaphore']",
           message:
-            'Do not instantiate Semaphore directly. Import puppeteerSemaphore from config/runtime.ts.',
+            'Do not instantiate Semaphore directly. Import a singleton (puppeteerSemaphore, inlineSemaphore) from config/runtime.ts, or add one there.',
         },
       ],
     },

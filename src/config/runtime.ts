@@ -7,8 +7,8 @@ export { homeDir };
 
 /**
  * Default output directory for screenshots.
- * Configurable via SCREENSHOT_OUTPUT_DIR environment variable.
- * Falls back to ~/Documents/screenshots, then ~/Desktop/Screenshots.
+ * Configurable via SCREENSHOT_OUTPUT_DIR environment variable; otherwise
+ * ~/Documents/screenshots. (There is no further fallback.)
  */
 export const defaultOutDir = configuredOutDir;
 

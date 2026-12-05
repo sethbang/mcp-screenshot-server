@@ -235,15 +235,18 @@ describe('MCP protocol — metadata and server options', () => {
     expect(instructions).toContain('SCREENSHOT_OUTPUT_DIR');
   });
 
-  it('2026-era tools/list carries ttlMs 3600000 and cacheScope public', async () => {
-    // The in-memory Client negotiates the 2025 era, so send a raw 2026-07-28
-    // request (with the _meta envelope) to the built stdio server instead.
+  /**
+   * Send one raw 2026-07-28 request (with the _meta envelope) to the built stdio
+   * server and return its result. The in-memory Client negotiates the 2025 era,
+   * so it cannot exercise 2026-era cache hints.
+   */
+  async function rawModernRequest(method: string): Promise<Record<string, unknown>> {
     const entry = fileURLToPath(new URL('../../build/index.js', import.meta.url));
     const child = spawn(process.execPath, [entry], { stdio: ['pipe', 'pipe', 'ignore'] });
     try {
       const line = await new Promise<string>((resolve, reject) => {
         let buf = '';
-        const timer = setTimeout(() => reject(new Error('timeout waiting for tools/list')), 10_000);
+        const timer = setTimeout(() => reject(new Error(`timeout waiting for ${method}`)), 10_000);
         child.stdout.on('data', (d: Buffer) => {
           buf += d.toString();
           const nl = buf.indexOf('\n');
@@ -251,19 +254,33 @@ describe('MCP protocol — metadata and server options', () => {
         });
         child.on('error', reject);
         child.stdin.write(JSON.stringify({
-          jsonrpc: '2.0', id: 1, method: 'tools/list',
+          jsonrpc: '2.0', id: 1, method,
           params: { _meta: {
             'io.modelcontextprotocol/protocolVersion': '2026-07-28',
             'io.modelcontextprotocol/clientCapabilities': {},
           } },
         }) + '\n');
       });
-      const { result } = JSON.parse(line);
-      expect(result.ttlMs).toBe(3_600_000);
-      expect(result.cacheScope).toBe('public');
+      const { result, error } = JSON.parse(line);
+      expect(error).toBeUndefined();
+      return result;
     } finally {
       child.kill();
     }
+  }
+
+  it('2026-era tools/list carries ttlMs 3600000 and cacheScope public', async () => {
+    const result = await rawModernRequest('tools/list');
+    expect({ ttlMs: result.ttlMs, cacheScope: result.cacheScope })
+      .toEqual({ ttlMs: 3_600_000, cacheScope: 'public' });
+  }, 20_000);
+
+  // The discover result describes this server instance, so it must not sit in
+  // a shared cache: private, unlike tools/list.
+  it('2026-era server/discover carries ttlMs 3600000 and cacheScope private', async () => {
+    const result = await rawModernRequest('server/discover');
+    expect({ ttlMs: result.ttlMs, cacheScope: result.cacheScope })
+      .toEqual({ ttlMs: 3_600_000, cacheScope: 'private' });
   }, 20_000);
 
   it('maxToolInputElements rejects a 100-element payload as a tool error', async () => {

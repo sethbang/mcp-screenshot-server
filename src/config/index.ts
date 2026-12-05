@@ -40,7 +40,7 @@ export const homeDir = process.env.HOME || homedir();
 
 /**
  * Resolved default output directory for screenshots.
- * Priority: 1) SCREENSHOT_OUTPUT_DIR env var  2) ~/Documents/screenshots  3) ~/Desktop/Screenshots
+ * SCREENSHOT_OUTPUT_DIR (relative to the home directory) if set, otherwise ~/Documents/screenshots.
  */
 export const configuredOutDir = process.env.SCREENSHOT_OUTPUT_DIR
   ? join(homeDir, process.env.SCREENSHOT_OUTPUT_DIR.replace(/^~\/?/, ''))
@@ -90,7 +90,12 @@ export const INLINE_MAX_BYTES = 1_000_000;
 export const INLINE_FORMAT = 'jpeg';
 /** JPEG qualities tried in order until the result fits INLINE_MAX_BYTES. */
 export const INLINE_QUALITY_STEPS: readonly number[] = [80, 65, 50];
-/** Height/width ratio above which the inline copy is cropped to the top. */
+/**
+ * Height/width ratio of the top region kept when the inline copy is cropped.
+ * Any capture (not only full-page ones) is cropped to its top
+ * round(width * INLINE_MAX_ASPECT) pixels when its height exceeds
+ * max(round(width * INLINE_MAX_ASPECT), INLINE_MAX_EDGE_PX).
+ */
 export const INLINE_MAX_ASPECT = 1.5;
 export const INLINE_TIMEOUT_MS = 10_000;
 /** Maximum concurrent inline-image (sharp) jobs. */
