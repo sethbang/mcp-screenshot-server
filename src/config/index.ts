@@ -60,3 +60,37 @@ export const ALLOWED_OUTPUT_DIRS: readonly string[] = [
  * to prevent command injection in Swift code execution.
  */
 export const SAFE_APP_NAME_PATTERN = /^[a-zA-Z0-9 \-_]+$/;
+
+// ============================================================================
+// Inline image policy (SCREENSHOT_INLINE)
+// ============================================================================
+
+export type InlinePolicy = 'web' | 'all' | 'none';
+
+/**
+ * Parse the SCREENSHOT_INLINE value. Unset -> 'web'. Case/whitespace are
+ * ignored. Any unrecognised value -> 'none', with one warning.
+ */
+export function parseInlinePolicy(raw: string | undefined, warn: (m: string) => void): InlinePolicy {
+  if (raw === undefined) return 'web';
+  const v = raw.trim().toLowerCase();
+  if (v === 'web' || v === 'all' || v === 'none') return v;
+  warn(`Unrecognised SCREENSHOT_INLINE value "${raw}"; expected web, all or none. Inline images disabled.`);
+  return 'none';
+}
+
+/** Which screenshots are returned inline as images. Environment only. */
+export const INLINE_POLICY: InlinePolicy = parseInlinePolicy(process.env.SCREENSHOT_INLINE, console.error);
+
+/** Longest edge of the inline copy, in pixels. */
+export const INLINE_MAX_EDGE_PX = 1568;
+/** Maximum base64 length (characters) of the inline copy. */
+export const INLINE_MAX_BYTES = 1_000_000;
+export const INLINE_FORMAT = 'jpeg';
+/** JPEG qualities tried in order until the result fits INLINE_MAX_BYTES. */
+export const INLINE_QUALITY_STEPS: readonly number[] = [80, 65, 50];
+/** Height/width ratio above which the inline copy is cropped to the top. */
+export const INLINE_MAX_ASPECT = 1.5;
+export const INLINE_TIMEOUT_MS = 10_000;
+/** Maximum concurrent inline-image (sharp) jobs. */
+export const MAX_CONCURRENT_INLINE = 2;
