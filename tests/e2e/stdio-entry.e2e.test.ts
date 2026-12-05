@@ -14,7 +14,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
-import { connectBuiltServer } from '../helpers/built-server.js';
+import { assertBuildFresh, connectBuiltServer } from '../helpers/built-server.js';
 
 const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {
   name: string;
@@ -30,6 +30,7 @@ beforeAll(async () => {
     throw new Error(`${binPath} not found — run \`npm run build\` before the e2e tests`);
   }
 
+  assertBuildFresh();
   client = new Client({ name: 'stdio-smoke-test', version: '1.0.0' });
   await client.connect(new StdioClientTransport({
     command: process.execPath,

@@ -71,7 +71,8 @@ export async function connectBuiltServer(env: Record<string, string | undefined>
   transport.start = async () => {
     await start();
     const child = (transport as unknown as { _process?: ChildProcess })._process;
-    child?.once('close', (code) => { exitCode = code; });
+    if (!child) throw new Error('SDK internals changed: StdioClientTransport has no _process');
+    child.once('close', (code) => { exitCode = code; });
   };
 
   try {

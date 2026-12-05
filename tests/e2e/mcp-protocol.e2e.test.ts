@@ -20,7 +20,7 @@ import { createTestServer } from '../helpers/test-server.js';
 import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectBuiltServer } from '../helpers/built-server.js';
+import { assertBuildFresh, connectBuiltServer } from '../helpers/built-server.js';
 import { existsSync } from 'node:fs';
 import puppeteer from 'puppeteer';
 
@@ -265,6 +265,7 @@ describe('MCP protocol — metadata and server options', () => {
    * so it cannot exercise 2026-era cache hints.
    */
   async function rawModernRequest(method: string): Promise<Record<string, unknown>> {
+    assertBuildFresh();
     const entry = fileURLToPath(new URL('../../build/index.js', import.meta.url));
     const child = spawn(process.execPath, [entry], { stdio: ['pipe', 'pipe', 'ignore'] });
     try {
@@ -289,8 +290,10 @@ describe('MCP protocol — metadata and server options', () => {
       expect(error).toBeUndefined();
       return result;
     } finally {
-      child.kill();
-      await once(child, 'exit');
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        await once(child, 'exit');
+      }
     }
   }
 
