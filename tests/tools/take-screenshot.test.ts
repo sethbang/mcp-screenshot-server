@@ -590,7 +590,9 @@ describe('take-screenshot', () => {
         finalUrl: 'https://example.com/landing',
       });
       expect('requestedPath' in result.structuredContent).toBe(false);
-      expect(mockStat).toHaveBeenCalledWith(DEST);
+      // Sized from the temp file, before the commit
+      expect(mockStat).toHaveBeenCalledWith(TMP);
+      expect(mockStat.mock.invocationCallOrder[0]).toBeLessThan(mockCommitOutput.mock.invocationCallOrder[0]);
       // text + JSON only
       expect(result.content).toHaveLength(2);
       expect(JSON.parse(result.content[1].text)).toEqual(result.structuredContent);
@@ -606,7 +608,8 @@ describe('take-screenshot', () => {
 
       expect(result.structuredContent.path).toBe(renamed);
       expect(result.structuredContent.requestedPath).toBe(DEST);
-      expect(mockStat).toHaveBeenCalledWith(renamed);
+      expect(mockStat).toHaveBeenCalledWith(TMP);
+      expect(mockStat).not.toHaveBeenCalledWith(renamed);
       expect(result.content).toEqual([
         { type: 'text', text: `Screenshot saved: ${renamed}` },
         { type: 'text', text: `Requested path existed; saved as ${renamed}` },
@@ -627,15 +630,31 @@ describe('take-screenshot', () => {
       validInputs();
       mockPage.goto.mockRejectedValueOnce(new Error('net::ERR'));
       const r3 = await capturedHandler({ url: 'https://example.com' });
-      // stat failure after commit
-      validInputs();
-      mockStat.mockRejectedValueOnce(new Error('ENOENT'));
-      const r4 = await capturedHandler({ url: 'https://example.com' });
 
-      for (const r of [r1, r2, r3, r4]) {
+      for (const r of [r1, r2, r3]) {
         expect(r.isError).toBe(true);
         expect(r.structuredContent).toBeUndefined();
       }
+    });
+      it('a pre-commit stat failure returns err and never commits', async () => {
+      validInputs();
+      mockStat.mockRejectedValueOnce(new Error('ENOENT: temp gone'));
+
+      const result = await capturedHandler({ url: 'https://example.com' });
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+
+    it('once the commit succeeds, no filesystem call follows that could turn it into an error', async () => {
+      validInputs();
+      const result = await capturedHandler({ url: 'https://example.com' });
+
+      expect(result.isError).toBeUndefined();
+      const commitAt = mockCommitOutput.mock.invocationCallOrder[0];
+      for (const at of mockStat.mock.invocationCallOrder) expect(at).toBeLessThan(commitAt);
     });
   });
 });

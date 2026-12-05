@@ -350,7 +350,9 @@ describe('take-system-screenshot', () => {
         mode: 'region',
       });
       expect('requestedPath' in result.structuredContent).toBe(false);
-      expect(mockStat).toHaveBeenCalledWith(jpg);
+      // Sized from the temp file, before the commit
+      expect(mockStat).toHaveBeenCalledWith('/home/user/Desktop/Screenshots/_shot-tmp.jpg');
+      expect(mockStat.mock.invocationCallOrder[0]).toBeLessThan(mockCommitOutput.mock.invocationCallOrder[0]);
       expect(result.content).toHaveLength(2);
       expect(JSON.parse(result.content[1].text)).toEqual(result.structuredContent);
       expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
@@ -391,6 +393,32 @@ describe('take-system-screenshot', () => {
         expect(r.isError).toBe(true);
         expect(r.structuredContent).toBeUndefined();
       }
+    });
+      it('a pre-commit stat failure returns err and never commits', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockStat.mockRejectedValueOnce(new Error('ENOENT: temp gone'));
+
+      const result = await capturedHandler({ mode: 'fullscreen' });
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+
+    it('once the commit succeeds, no filesystem call follows that could turn it into an error', async () => {
+      const renamed = '/home/user/Desktop/Screenshots/screenshot-1.png';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockCommitOutput.mockResolvedValueOnce({ path: renamed, renamed: true });
+
+      const result = await capturedHandler({ mode: 'fullscreen' });
+
+      expect(result.isError).toBeUndefined();
+      expect(mockStat).toHaveBeenCalledWith(TMP);
+      const commitAt = mockCommitOutput.mock.invocationCallOrder[0];
+      for (const at of mockStat.mock.invocationCallOrder) expect(at).toBeLessThan(commitAt);
     });
   });
 });

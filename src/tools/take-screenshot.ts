@@ -238,8 +238,11 @@ export function registerTakeScreenshot(server: McpServer): void {
         if (outcome.kind === 'error') return outcome.response;
         // Commit only after the race resolved successfully, so a timeout never
         // leaves a final file. The commit never overwrites an existing file.
+        // Size the temp file BEFORE committing: once the commit succeeds the file is
+        // saved, and no later step may turn that into an error (a retry would leave
+        // an orphaned duplicate via auto-rename). The copy is byte-identical.
+        const { size } = await stat(tmp);
         const committed = await commitOutput(tmp, dest);
-        const { size } = await stat(committed.path);
         const structured = {
           path: committed.path,
           ...(committed.renamed ? { requestedPath: dest } : {}),

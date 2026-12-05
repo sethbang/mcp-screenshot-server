@@ -104,8 +104,11 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         }
 
         if (!existsSync(tmp)) return err('Screenshot failed — file not created');
+        // Size the temp file BEFORE committing: once the commit succeeds the file is
+        // saved, and no later step may turn that into an error (a retry would leave
+        // an orphaned duplicate via auto-rename). The copy is byte-identical.
+        const { size } = await stat(tmp);
         const committed = await commitOutput(tmp, dest);
-        const { size } = await stat(committed.path);
         const structured = {
           path: committed.path,
           ...(committed.renamed ? { requestedPath: dest } : {}),
