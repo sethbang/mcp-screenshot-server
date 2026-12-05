@@ -99,7 +99,7 @@ export const INLINE_POLICY: InlinePolicy = parseInlinePolicy(process.env.SCREENS
 export const INLINE_MAX_EDGE_PX = 1568;
 /** Maximum base64 length (characters) of the inline copy. */
 export const INLINE_MAX_BYTES = 1_000_000;
-export const INLINE_FORMAT = 'jpeg';
+export const INLINE_FORMAT = 'jpeg' as const;
 /** JPEG qualities tried in order until the result fits INLINE_MAX_BYTES. */
 export const INLINE_QUALITY_STEPS: readonly number[] = [80, 65, 50];
 /**
@@ -110,5 +110,7 @@ export const INLINE_QUALITY_STEPS: readonly number[] = [80, 65, 50];
  */
 export const INLINE_MAX_ASPECT = 1.5;
 export const INLINE_TIMEOUT_MS = 10_000;
+/** Max input pixels sharp will decode for an inline copy (sharp's own default limit, made explicit). */
+export const INLINE_MAX_INPUT_PIXELS = 268_402_689;
 /** Maximum concurrent inline-image (sharp) jobs. */
 export const MAX_CONCURRENT_INLINE = 2;
