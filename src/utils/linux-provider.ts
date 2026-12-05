@@ -26,31 +26,31 @@ export class LinuxProvider implements ScreenshotProvider {
   async captureFullscreen(opts: CaptureOptions): Promise<void> {
     const backend = await this.getBackend();
     this.assertSupportedOptions(opts);
-    if (opts.delay && opts.delay > 0) await sleep(opts.delay);
+    if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     switch (backend) {
       case 'gnome-screenshot':
-        await execFileAsync('gnome-screenshot', ['-f', opts.outputPath]);
+        await execFileAsync('gnome-screenshot', ['-f', opts.outputPath], { signal: opts.signal });
         break;
 
       case 'spectacle':
-        await execFileAsync('spectacle', ['-b', '-n', '-f', '-o', opts.outputPath]);
+        await execFileAsync('spectacle', ['-b', '-n', '-f', '-o', opts.outputPath], { signal: opts.signal });
         break;
 
       case 'scrot':
-        await execFileAsync('scrot', [opts.outputPath]);
+        await execFileAsync('scrot', [opts.outputPath], { signal: opts.signal });
         break;
 
       case 'maim':
-        await execFileAsync('maim', [opts.outputPath]);
+        await execFileAsync('maim', [opts.outputPath], { signal: opts.signal });
         break;
 
       case 'grim':
-        await execFileAsync('grim', [opts.outputPath]);
+        await execFileAsync('grim', [opts.outputPath], { signal: opts.signal });
         break;
 
       case 'import':
-        await execFileAsync('import', ['-window', 'root', opts.outputPath]);
+        await execFileAsync('import', ['-window', 'root', opts.outputPath], { signal: opts.signal });
         break;
     }
   }
@@ -66,12 +66,12 @@ export class LinuxProvider implements ScreenshotProvider {
       throw new Error('Window capture is not supported on Wayland with grim. Use fullscreen or region mode.');
     }
 
-    if (opts.delay && opts.delay > 0) await sleep(opts.delay);
+    if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     // Try to resolve window ID from name using xdotool (X11 only)
     let xWindowId: string | undefined;
     if (opts.windowName && !opts.windowId) {
-      xWindowId = await this.findXWindowId(opts.windowName);
+      xWindowId = await this.findXWindowId(opts.windowName, opts.signal);
     } else if (opts.windowId) {
       xWindowId = String(opts.windowId);
     }
@@ -80,23 +80,23 @@ export class LinuxProvider implements ScreenshotProvider {
       case 'gnome-screenshot':
         // gnome-screenshot -w captures the focused window
         // If we have a window ID, try to focus it first via xdotool
-        if (xWindowId) await this.focusWindow(xWindowId);
-        await execFileAsync('gnome-screenshot', ['-w', '-f', opts.outputPath]);
+        if (xWindowId) await this.focusWindow(xWindowId, opts.signal);
+        await execFileAsync('gnome-screenshot', ['-w', '-f', opts.outputPath], { signal: opts.signal });
         break;
 
       case 'spectacle':
-        if (xWindowId) await this.focusWindow(xWindowId);
-        await execFileAsync('spectacle', ['-b', '-n', '-a', '-o', opts.outputPath]);
+        if (xWindowId) await this.focusWindow(xWindowId, opts.signal);
+        await execFileAsync('spectacle', ['-b', '-n', '-a', '-o', opts.outputPath], { signal: opts.signal });
         break;
 
       case 'scrot':
-        if (xWindowId) await this.focusWindow(xWindowId);
-        await execFileAsync('scrot', ['-u', opts.outputPath]);
+        if (xWindowId) await this.focusWindow(xWindowId, opts.signal);
+        await execFileAsync('scrot', ['-u', opts.outputPath], { signal: opts.signal });
         break;
 
       case 'maim':
         if (xWindowId) {
-          await execFileAsync('maim', ['-i', xWindowId, opts.outputPath]);
+          await execFileAsync('maim', ['-i', xWindowId, opts.outputPath], { signal: opts.signal });
         } else {
           // Fallback: capture focused window
           throw new Error('maim requires a window ID or xdotool for window-by-name capture');
@@ -105,7 +105,7 @@ export class LinuxProvider implements ScreenshotProvider {
 
       case 'import':
         if (xWindowId) {
-          await execFileAsync('import', ['-window', xWindowId, opts.outputPath]);
+          await execFileAsync('import', ['-window', xWindowId, opts.outputPath], { signal: opts.signal });
         } else {
           throw new Error('import requires a window ID for window capture');
         }
@@ -116,7 +116,7 @@ export class LinuxProvider implements ScreenshotProvider {
   async captureRegion(opts: CaptureOptions & RegionTarget): Promise<void> {
     const backend = await this.getBackend();
     this.assertSupportedOptions(opts);
-    if (opts.delay && opts.delay > 0) await sleep(opts.delay);
+    if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     const geometry = `${opts.width}x${opts.height}+${opts.x}+${opts.y}`;
 
@@ -138,19 +138,19 @@ export class LinuxProvider implements ScreenshotProvider {
 
       case 'scrot':
         // scrot -a x,y,w,h
-        await execFileAsync('scrot', ['-a', `${opts.x},${opts.y},${opts.width},${opts.height}`, opts.outputPath]);
+        await execFileAsync('scrot', ['-a', `${opts.x},${opts.y},${opts.width},${opts.height}`, opts.outputPath], { signal: opts.signal });
         break;
 
       case 'maim':
-        await execFileAsync('maim', ['-g', geometry, opts.outputPath]);
+        await execFileAsync('maim', ['-g', geometry, opts.outputPath], { signal: opts.signal });
         break;
 
       case 'grim':
-        await execFileAsync('grim', ['-g', `${opts.x},${opts.y} ${opts.width}x${opts.height}`, opts.outputPath]);
+        await execFileAsync('grim', ['-g', `${opts.x},${opts.y} ${opts.width}x${opts.height}`, opts.outputPath], { signal: opts.signal });
         break;
 
       case 'import':
-        await execFileAsync('import', ['-crop', geometry, '-window', 'root', opts.outputPath]);
+        await execFileAsync('import', ['-crop', geometry, '-window', 'root', opts.outputPath], { signal: opts.signal });
         break;
     }
   }
@@ -204,7 +204,7 @@ export class LinuxProvider implements ScreenshotProvider {
    * install hint when xdotool is missing — without it, no Linux backend can
    * honor a windowName request.
    */
-  private async findXWindowId(name: string): Promise<string | undefined> {
+  private async findXWindowId(name: string, signal?: AbortSignal): Promise<string | undefined> {
     if (!(await commandExists('xdotool'))) {
       const distro = await detectLinuxDistro();
       const installCmd = getInstallCommand(distro.packageManager, ['xdotool']);
@@ -215,10 +215,11 @@ export class LinuxProvider implements ScreenshotProvider {
       );
     }
     try {
-      const { stdout } = await execFileAsync('xdotool', ['search', '--name', name]);
+      const { stdout } = await execFileAsync('xdotool', ['search', '--name', name], { signal });
       const ids = stdout.trim().split('\n').filter(Boolean);
       return ids[0]; // Return first match
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err;
       return undefined;
     }
   }
@@ -226,12 +227,13 @@ export class LinuxProvider implements ScreenshotProvider {
   /**
    * Focus a window by X11 window ID using xdotool.
    */
-  private async focusWindow(windowId: string): Promise<void> {
+  private async focusWindow(windowId: string, signal?: AbortSignal): Promise<void> {
     try {
-      await execFileAsync('xdotool', ['windowactivate', '--sync', windowId]);
+      await execFileAsync('xdotool', ['windowactivate', '--sync', windowId], { signal });
       // Brief pause to let the window manager bring it to front
-      await sleep(0.3);
-    } catch {
+      await sleep(0.3, signal);
+    } catch (err) {
+      if (signal?.aborted) throw err;
       // Non-fatal — window may still be capturable
     }
   }

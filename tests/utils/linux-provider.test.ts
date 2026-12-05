@@ -74,12 +74,12 @@ describe('LinuxProvider', () => {
 
     it('calls maim with output path', async () => {
       await provider.captureFullscreen({ outputPath: '/tmp/test.png' });
-      expect(mockExecFile).toHaveBeenCalledWith('maim', ['/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('maim', ['/tmp/test.png'], { signal: undefined });
     });
 
     it('sleeps when delay is specified', async () => {
       await provider.captureFullscreen({ outputPath: '/tmp/test.png', delay: 2 });
-      expect(mockSleep).toHaveBeenCalledWith(2);
+      expect(mockSleep).toHaveBeenCalledWith(2, undefined);
     });
   });
 
@@ -91,7 +91,7 @@ describe('LinuxProvider', () => {
 
     it('calls scrot with output path', async () => {
       await provider.captureFullscreen({ outputPath: '/tmp/test.png' });
-      expect(mockExecFile).toHaveBeenCalledWith('scrot', ['/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('scrot', ['/tmp/test.png'], { signal: undefined });
     });
   });
 
@@ -103,7 +103,7 @@ describe('LinuxProvider', () => {
 
     it('calls gnome-screenshot with -f flag', async () => {
       await provider.captureFullscreen({ outputPath: '/tmp/test.png' });
-      expect(mockExecFile).toHaveBeenCalledWith('gnome-screenshot', ['-f', '/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('gnome-screenshot', ['-f', '/tmp/test.png'], { signal: undefined });
     });
   });
 
@@ -115,7 +115,7 @@ describe('LinuxProvider', () => {
 
     it('calls grim with output path', async () => {
       await provider.captureFullscreen({ outputPath: '/tmp/test.png' });
-      expect(mockExecFile).toHaveBeenCalledWith('grim', ['/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('grim', ['/tmp/test.png'], { signal: undefined });
     });
   });
 
@@ -130,7 +130,7 @@ describe('LinuxProvider', () => {
         outputPath: '/tmp/test.png',
         x: 100, y: 200, width: 800, height: 600,
       });
-      expect(mockExecFile).toHaveBeenCalledWith('maim', ['-g', '800x600+100+200', '/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('maim', ['-g', '800x600+100+200', '/tmp/test.png'], { signal: undefined });
     });
   });
 
@@ -145,7 +145,7 @@ describe('LinuxProvider', () => {
         outputPath: '/tmp/test.png',
         x: 10, y: 20, width: 400, height: 300,
       });
-      expect(mockExecFile).toHaveBeenCalledWith('grim', ['-g', '10,20 400x300', '/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('grim', ['-g', '10,20 400x300', '/tmp/test.png'], { signal: undefined });
     });
   });
 
@@ -174,7 +174,7 @@ describe('LinuxProvider', () => {
     it('calls maim with -i flag when windowId is provided as string from xdotool', async () => {
       // When windowId is provided directly
       await provider.captureWindow({ outputPath: '/tmp/test.png', windowId: 12345 });
-      expect(mockExecFile).toHaveBeenCalledWith('maim', ['-i', '12345', '/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('maim', ['-i', '12345', '/tmp/test.png'], { signal: undefined });
     });
 
     it('uses xdotool to find window by name', async () => {
@@ -186,9 +186,9 @@ describe('LinuxProvider', () => {
       await provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Firefox' });
 
       // First call: xdotool search
-      expect(mockExecFile).toHaveBeenCalledWith('xdotool', ['search', '--name', 'Firefox']);
+      expect(mockExecFile).toHaveBeenCalledWith('xdotool', ['search', '--name', 'Firefox'], { signal: undefined });
       // Second call: maim with the found window ID
-      expect(mockExecFile).toHaveBeenCalledWith('maim', ['-i', '67890', '/tmp/test.png']);
+      expect(mockExecFile).toHaveBeenCalledWith('maim', ['-i', '67890', '/tmp/test.png'], { signal: undefined });
     });
 
     it('throws a helpful install hint when xdotool is missing', async () => {
@@ -259,6 +259,34 @@ describe('LinuxProvider', () => {
       await expect(
         provider.captureFullscreen({ outputPath: '/tmp/test.png', includeCursor: false })
       ).resolves.not.toThrow();
+    });
+  });
+
+  describe('abort signal', () => {
+    it('passes { signal } to the capture and delay for fullscreen and region', async () => {
+      mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'maim');
+      const signal = new AbortController().signal;
+
+      await provider.captureFullscreen({ outputPath: '/tmp/a.png', delay: 1, signal });
+      await provider.captureRegion({ outputPath: '/tmp/a.png', x: 0, y: 0, width: 1, height: 1, delay: 1, signal });
+
+      expect(mockSleep).toHaveBeenNthCalledWith(1, 1, signal);
+      expect(mockSleep).toHaveBeenNthCalledWith(2, 1, signal);
+      expect(mockExecFile).toHaveBeenNthCalledWith(1, 'maim', ['/tmp/a.png'], { signal });
+      expect(mockExecFile).toHaveBeenNthCalledWith(2, 'maim', expect.any(Array), { signal });
+    });
+
+    it('passes { signal } to xdotool, the capture and the focus sleep for window mode', async () => {
+      mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'scrot' || cmd === 'xdotool');
+      mockExecFile.mockResolvedValueOnce({ stdout: '555\n', stderr: '' });
+      const signal = new AbortController().signal;
+
+      await provider.captureWindow({ outputPath: '/tmp/a.png', windowName: 'Firefox', signal });
+
+      expect(mockExecFile).toHaveBeenCalledWith('xdotool', ['search', '--name', 'Firefox'], { signal });
+      expect(mockExecFile).toHaveBeenCalledWith('xdotool', ['windowactivate', '--sync', '555'], { signal });
+      expect(mockSleep).toHaveBeenCalledWith(0.3, signal);
+      expect(mockExecFile).toHaveBeenCalledWith('scrot', ['-u', '/tmp/a.png'], { signal });
     });
   });
 });

@@ -16,7 +16,7 @@ export class MacOSProvider implements ScreenshotProvider {
   async captureFullscreen(opts: CaptureOptions): Promise<void> {
     const args = this.buildBaseArgs(opts);
     args.push(opts.outputPath);
-    await execFileAsync('screencapture', args);
+    await execFileAsync('screencapture', args, { signal: opts.signal });
   }
 
   async captureWindow(opts: CaptureOptions & WindowTarget): Promise<void> {
@@ -35,14 +35,14 @@ export class MacOSProvider implements ScreenshotProvider {
     const args = this.buildBaseArgs(opts);
     args.push('-l', String(wid));
     args.push(opts.outputPath);
-    await execFileAsync('screencapture', args);
+    await execFileAsync('screencapture', args, { signal: opts.signal });
   }
 
   async captureRegion(opts: CaptureOptions & RegionTarget): Promise<void> {
     const args = this.buildBaseArgs(opts);
     args.push('-R', `${opts.x},${opts.y},${opts.width},${opts.height}`);
     args.push(opts.outputPath);
-    await execFileAsync('screencapture', args);
+    await execFileAsync('screencapture', args, { signal: opts.signal });
   }
 
   // ── Private helpers ────────────────────────────────────────────────────

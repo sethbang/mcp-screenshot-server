@@ -48,7 +48,7 @@ try { [DpiAwareness]::SetProcessDpiAwarenessContext([IntPtr]::new(-4)) | Out-Nul
   }
 
   async captureFullscreen(opts: CaptureOptions): Promise<void> {
-    if (opts.delay && opts.delay > 0) await sleep(opts.delay);
+    if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     const format = this.dotNetFormat(opts.format);
 
@@ -80,11 +80,11 @@ $graphics.Dispose()
 $bitmap.Dispose()
 `.trim();
 
-    await this.runPowerShell(script, { SS_OUTPUT_PATH: opts.outputPath });
+    await this.runPowerShell(script, { SS_OUTPUT_PATH: opts.outputPath }, opts.signal);
   }
 
   async captureWindow(opts: CaptureOptions & WindowTarget): Promise<void> {
-    if (opts.delay && opts.delay > 0) await sleep(opts.delay);
+    if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     if (!opts.windowName && !opts.windowId) {
       throw new Error('Window mode requires windowName or windowId');
@@ -138,11 +138,11 @@ $bitmap.Dispose()
     await this.runPowerShell(script, {
       SS_OUTPUT_PATH: opts.outputPath,
       ...(opts.windowName ? { SS_WINDOW_NAME: opts.windowName } : {}),
-    });
+    }, opts.signal);
   }
 
   async captureRegion(opts: CaptureOptions & RegionTarget): Promise<void> {
-    if (opts.delay && opts.delay > 0) await sleep(opts.delay);
+    if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     const format = this.dotNetFormat(opts.format);
 
@@ -157,7 +157,7 @@ $graphics.Dispose()
 $bitmap.Dispose()
 `.trim();
 
-    await this.runPowerShell(script, { SS_OUTPUT_PATH: opts.outputPath });
+    await this.runPowerShell(script, { SS_OUTPUT_PATH: opts.outputPath }, opts.signal);
   }
 
   // ── Private helpers ────────────────────────────────────────────────────
@@ -170,7 +170,7 @@ $bitmap.Dispose()
    * Instead they are passed as environment variables and read via `$env:NAME`,
    * which PowerShell never re-parses as code (SEC-003).
    */
-  private async runPowerShell(script: string, vars: Record<string, string>): Promise<void> {
+  private async runPowerShell(script: string, vars: Record<string, string>, signal?: AbortSignal): Promise<void> {
     const cmd = this.powershellPath ?? 'powershell';
     const encoded = Buffer.from(script, 'utf16le').toString('base64');
     await execFileAsync(cmd, [
@@ -178,7 +178,7 @@ $bitmap.Dispose()
       '-NoProfile',
       '-NonInteractive',
       '-EncodedCommand', encoded,
-    ], { env: { ...process.env, ...vars } });
+    ], { env: { ...process.env, ...vars }, signal });
   }
 
   private dotNetFormat(format?: 'png' | 'jpg'): string {
