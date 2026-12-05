@@ -10,6 +10,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) server that 
 
 - **Web Page Screenshots** — Capture any public URL using a headless Chromium browser
 - **Cross-Platform System Screenshots** — Fullscreen, window, or region capture using native OS tools (macOS `screencapture`, Linux `maim`/`scrot`/`gnome-screenshot`/etc., Windows PowerShell+.NET)
+- **Inline Images** — Web captures come back to the model as an image as well as a saved file (downscaled copy; system captures stay path-only unless you opt in)
 - **Security-First Design** — SSRF prevention, path traversal protection, DNS rebinding defense, command injection prevention, and DoS limiting
 - **MCP Native** — Integrates directly with Claude Desktop, Cursor, and any MCP-compatible client
 
@@ -174,6 +175,19 @@ Captures the desktop, a specific application window, or a screen region using na
 **Example prompt:**
 > Take a system screenshot of the Safari window
 
+### Results
+
+Both tools return, in order:
+
+1. a text block, `Screenshot saved: <path>` (or `System screenshot saved: <path>`), always first;
+2. an image block with a downscaled JPEG copy (long edge 1568 px, about 1 MB at most), when inlining is on for that tool. Very tall full-page captures are cropped to the top region for this copy; the saved file is never altered. If inlining fails the screenshot is still saved and the reason is reported;
+3. optional note text (inlining skipped, cropped, or renamed);
+4. the same data as JSON in `structuredContent`: `path`, `requestedPath` (only if renamed), `mimeType`, `bytes`, `inline`, plus `url`/`finalUrl` for web captures or `mode` for system captures.
+
+**Existing files are never overwritten.** If `outputPath` (or a timestamped default) already exists, a numeric suffix is added: a second capture to `latest.png` is saved as `latest-1.png`. Always use the returned path.
+
+A client cancel stops the capture immediately, and `take_screenshot` reports progress when the client asks for it.
+
 ## Configuration
 
 ### Environment Variables
@@ -182,6 +196,7 @@ Captures the desktop, a specific application window, or a screen region using na
 |----------|---------|-------------|
 | `SCREENSHOT_OUTPUT_DIR` | `Documents/screenshots` | Default output directory relative to `~` |
 | `ALLOW_LOCAL` | `false` | Set to `true` to allow screenshotting `localhost`/`127.x.x.x`/`[::1]` (useful for local dev servers) |
+| `SCREENSHOT_INLINE` | `web` | Which captures are also returned to the model as an inline image: `web` (`take_screenshot` only), `all` (also `take_system_screenshot`), or `none`. **`all` sends the contents of your desktop to the model provider.** Environment only; the model cannot change it |
 
 ### Output Directories
 
@@ -225,6 +240,7 @@ For full details, see [`docs/security.md`](docs/security.md).
 | `npm run test:watch` | Run tests in watch mode                |
 | `npm run test:coverage` | Run tests with coverage report      |
 | `npm run lint`       | Lint source with ESLint                |
+| `npm run typecheck`  | Type-check `src/` and `tests/`         |
 | `npm run inspector`  | Launch MCP Inspector for debugging     |
 
 ### Project Structure

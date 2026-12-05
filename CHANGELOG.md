@@ -7,8 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-04
+
+### Added
+
+- **Inline images.** `take_screenshot` now returns the captured image to the model as an image block, as well as saving it. The inline copy is a downscaled JPEG (long edge 1568 px, at most about 1 MB of base64); the saved file is untouched. Very tall full-page captures are cropped to the top region for the inline copy only. If inlining fails, the screenshot is still saved and returned as a path.
+- **`SCREENSHOT_INLINE` environment variable**: `web` (default), `all` or `none`. It is environment-only, never a tool parameter. **`all` also inlines `take_system_screenshot`, which sends the contents of your desktop to the model provider.** The default keeps system captures path-only.
+- **Structured output.** Both tools declare an `outputSchema` and return `structuredContent` (`path`, `requestedPath`, `mimeType`, `bytes`, `inline`, plus `url`/`finalUrl` or `mode`). The first text block (`Screenshot saved: <path>`) is unchanged and still comes first.
+- **Cancellation and progress.** A client cancel now kills Chromium (or the native capture process) and frees the concurrency slot immediately. `take_screenshot` sends progress notifications when the client supplies a progress token.
+- Tool `title` and accurate `annotations`, server `instructions`, `cacheHints` on `tools/list` and `server/discover`, and a `maxToolInputElements` cap.
+- `npm run typecheck`, which type-checks `src/` and `tests/`.
+- `server.json`: `runtimeHint`, `registryBaseUrl` and `environmentVariables` (`ALLOW_LOCAL`, `SCREENSHOT_OUTPUT_DIR`, `SCREENSHOT_INLINE`).
+
 ### Changed
 
+- **Behaviour change: existing files are never overwritten.** Captures are written to a temporary file and then committed exclusively. If the requested path already exists, a numeric suffix is added. A caller that reuses a fixed name such as `latest.png` now gets `latest-1.png`, `latest-2.png` and so on, and the old `latest.png` stays as it was. Use the returned path (`structuredContent.path`; `requestedPath` is set when a rename happened). This is what makes `destructiveHint: false` accurate.
+- A blocked page (SSRF checks) now never produces a final file; the temp capture is discarded.
+
+### Dependencies
+
+- `@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.0 → 2.4.
+- Added `sharp` (prebuilt binaries, no install script) for the inline copy. It is loaded lazily; if it is unavailable, captures fall back to path-only.
 - Bumped dev tooling: `vitest` and `@vitest/coverage-v8` 4 → 5, upgraded together because they peer-pin each other. No test changes were needed. A new Dependabot `vitest` group keeps them in one PR from now on, majors included.
 
 ## [1.5.0] - 2026-10-29
@@ -151,7 +170,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - IPv6: loopback (::1), link-local (fe80::/10), unique local (fc00::/7), IPv4-mapped addresses
 - App name validation pattern for window capture to prevent injection via Swift code execution
 
-[Unreleased]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.5.0...HEAD
+[Unreleased]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.6.0...HEAD
+[1.6.0]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.5.0...v1.6.0
 [1.5.0]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/sethbang/mcp-screenshot-server/compare/v1.2.0...v1.3.0

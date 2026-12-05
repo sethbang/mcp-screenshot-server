@@ -23,6 +23,7 @@ npm run test:linux       # Linux e2e via Docker (Xvfb + maim/scrot/import)
 npm run test:watch       # Watch mode
 npm run test:coverage    # With coverage
 npm run lint             # ESLint on src/
+npm run typecheck        # tsc --noEmit over src/ and tests/ (tsconfig.typecheck.json)
 npm run inspector        # Launch MCP Inspector for interactive tool debugging
 ```
 
@@ -31,6 +32,7 @@ Run a single test file: `npx vitest run tests/validators/url.test.ts`
 ## Environment Variables
 
 - **`ALLOW_LOCAL=true`** — Permit loopback addresses (127.x.x.x, ::1, localhost) through SSRF validation. Useful for screenshotting local dev servers. Off by default.
+- **`SCREENSHOT_INLINE`** — `web` (default) | `all` | `none`. Which captures also return an inline image. Environment only, never a tool parameter, so the model can't opt itself into seeing the desktop (`all` sends desktop contents to the model provider). Unrecognised values act as `none` with one stderr warning. Parsed in `src/config/index.ts`.
 - **`SCREENSHOT_OUTPUT_DIR`** — Override the default screenshot output directory (relative to `~`). Defaults to `~/Documents/screenshots`.
 
 ## Architecture
@@ -59,8 +61,13 @@ All providers use `execFile` (no shell) to prevent command injection (SEC-003).
 - `url.ts` — SSRF prevention: blocks private IPs, resolves DNS pre-request, pins IPs via `--host-resolver-rules`
 - `path.ts` — path traversal prevention: resolves symlinks via `fs.realpath()`, restricts to allowed dirs in `src/config/index.ts`
 
+### Output files and inline images
+Captures never write to the final path directly. `src/utils/output-file.ts` provides `tempPathFor` (a random `.shot-*` name in the validated directory, same extension) and `commitOutput` (`copyFile` with `COPYFILE_EXCL`, stepping `name-1.ext`, `name-2.ext`… on `EEXIST`), so existing files are never overwritten. The temp file is always unlinked in `finally`; the web tool commits only after the final SSRF `blockedNavigation` check.
+
+`src/utils/inline-image.ts` (`buildInlineImage`, `inlineEnabledFor`) makes the downscaled JPEG via a lazily imported `sharp`, with injected deps for tests. It never throws, and failure leaves a saved file with `inline.included: false`. The result's first text block stays byte-identical; anything the model must know also goes in `structuredContent` (shapes in `src/tools/output-schemas.ts`), because Claude Code shows the model the image and structured JSON but drops text blocks. Server `instructions` live in `src/config/instructions.ts` (`SERVER_INSTRUCTIONS`); progress notifications come from `makeProgress` in `src/utils/progress.ts`. Handlers take `ctx` and use `ctx.mcpReq.signal` for cancellation.
+
 ### Concurrency control
-`src/utils/semaphore.ts` limits concurrent Puppeteer instances to 3 (configurable in `src/config/index.ts`). Runtime singleton in `src/config/runtime.ts`.
+`src/utils/semaphore.ts` limits concurrent Puppeteer instances to 3 (configurable in `src/config/index.ts`). A second semaphore, `inlineSemaphore` (2 permits), limits concurrent `sharp` work; when it's full, inlining is skipped with reason `busy`. Both are runtime singletons in `src/config/runtime.ts` (the architecture test expects exactly two `new Semaphore(` there).
 
 ## Testing
 
