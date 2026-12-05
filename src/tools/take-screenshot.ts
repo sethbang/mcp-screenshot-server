@@ -46,7 +46,9 @@ export function registerTakeScreenshot(server: McpServer): void {
   server.registerTool(
     'take_screenshot',
     {
-      description: 'Capture web page or element via headless browser. Saves to ~/Documents/screenshots by default (configurable via SCREENSHOT_OUTPUT_DIR env var).',
+      title: 'Web Page Screenshot',
+      description: 'Capture web page or element via headless browser. Saves to ~/Documents/screenshots by default (configurable via SCREENSHOT_OUTPUT_DIR env var). Never overwrites: if the file exists, a numeric suffix is added.',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
       inputSchema: z.object({
         url: z.string().describe('URL to capture'),
         width: z.number().min(1).max(3840).optional().describe('Viewport width'),

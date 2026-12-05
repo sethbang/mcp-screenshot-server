@@ -15,8 +15,10 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
   server.registerTool(
     'take_system_screenshot',
     {
+      title: 'System Screenshot',
+      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: false },
       description:
-        'Capture desktop, window, or region screenshot. Cross-platform: macOS (screencapture), Linux (maim/scrot/gnome-screenshot/etc.), Windows (PowerShell+.NET). Saves to ~/Documents/screenshots by default (configurable via SCREENSHOT_OUTPUT_DIR env var). For window mode, provide windowName (app name like "Safari") or windowId.',
+        'Capture desktop, window, or region screenshot. Cross-platform: macOS (screencapture), Linux (maim/scrot/gnome-screenshot/etc.), Windows (PowerShell+.NET). Saves to ~/Documents/screenshots by default (configurable via SCREENSHOT_OUTPUT_DIR env var). For window mode, provide windowName (app name like "Safari") or windowId. Never overwrites: if the file exists, a numeric suffix is added.',
       inputSchema: z.object({
         mode: z
           .enum(['fullscreen', 'window', 'region'])

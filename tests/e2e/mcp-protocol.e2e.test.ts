@@ -12,6 +12,8 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { createServer } from '../../src/server.js';
 
 let client: Client;
@@ -133,5 +135,73 @@ describe('MCP protocol — take_system_screenshot', () => {
 
     // Zod validation should reject this at the protocol level
     expect(result.isError).toBe(true);
+  });
+});
+
+describe('MCP protocol — metadata and server options', () => {
+  const baseAnnotations = { readOnlyHint: false, destructiveHint: false, idempotentHint: false };
+
+  it('take_screenshot annotations and title', async () => {
+    const { tools } = await client.listTools();
+    const tool = tools.find(t => t.name === 'take_screenshot');
+    expect(tool?.title).toBe('Web Page Screenshot');
+    expect(tool?.annotations).toEqual({ ...baseAnnotations, openWorldHint: true });
+  });
+
+  it('take_system_screenshot annotations and title', async () => {
+    const { tools } = await client.listTools();
+    const tool = tools.find(t => t.name === 'take_system_screenshot');
+    expect(tool?.title).toBe('System Screenshot');
+    expect(tool?.annotations).toEqual({ ...baseAnnotations, openWorldHint: false });
+  });
+
+  it('server instructions mention SCREENSHOT_INLINE and ALLOW_LOCAL', () => {
+    const instructions = client.getInstructions();
+    expect(instructions).toContain('SCREENSHOT_INLINE');
+    expect(instructions).toContain('ALLOW_LOCAL');
+    expect(instructions).toContain('SCREENSHOT_OUTPUT_DIR');
+  });
+
+  it('2026-era tools/list carries ttlMs 3600000 and cacheScope public', async () => {
+    // The in-memory Client negotiates the 2025 era, so send a raw 2026-07-28
+    // request (with the _meta envelope) to the built stdio server instead.
+    const entry = fileURLToPath(new URL('../../build/index.js', import.meta.url));
+    const child = spawn(process.execPath, [entry], { stdio: ['pipe', 'pipe', 'ignore'] });
+    try {
+      const line = await new Promise<string>((resolve, reject) => {
+        let buf = '';
+        const timer = setTimeout(() => reject(new Error('timeout waiting for tools/list')), 10_000);
+        child.stdout.on('data', (d: Buffer) => {
+          buf += d.toString();
+          const nl = buf.indexOf('\n');
+          if (nl >= 0) { clearTimeout(timer); resolve(buf.slice(0, nl)); }
+        });
+        child.on('error', reject);
+        child.stdin.write(JSON.stringify({
+          jsonrpc: '2.0', id: 1, method: 'tools/list',
+          params: { _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities': {},
+          } },
+        }) + '\n');
+      });
+      const { result } = JSON.parse(line);
+      expect(result.ttlMs).toBe(3_600_000);
+      expect(result.cacheScope).toBe('public');
+    } finally {
+      child.kill();
+    }
+  }, 20_000);
+
+  it('maxToolInputElements rejects a 100-element payload as a tool error', async () => {
+    const region: Record<string, number> = { x: 0, y: 0, width: 10, height: 10 };
+    for (let i = 0; i < 100; i++) region[`extra${i}`] = i;
+    // The SDK surfaces the cap as a tool error (isError), not a protocol error.
+    const result = await client.callTool({
+      name: 'take_system_screenshot',
+      arguments: { mode: 'region', region },
+    });
+    expect(result.isError).toBe(true);
+    expect((result.content as Array<{ text: string }>)[0].text).toMatch(/maximum of 64 elements/);
   });
 });
