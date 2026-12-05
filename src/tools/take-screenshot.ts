@@ -7,8 +7,16 @@ import { ALLOWED_OUTPUT_DIRS, MAX_CONCURRENT_SCREENSHOTS, ALLOW_LOCAL, SCREENSHO
 import { validateUrl, isBlockedIp } from '../validators/url.js';
 import { validateOutputPath } from '../validators/path.js';
 import { ok, err, timestamp, ensureDir } from '../utils/helpers.js';
+import { tempPathFor, commitOutput } from '../utils/output-file.js';
+import type { McpToolResponse } from '../types/index.js';
 
-// Semaphore protects expensive Puppeteer operations
+/**
+ * Result of the capture phase. Only `saved` is ever committed to the final path;
+ * `error` carries the response to return as-is.
+ */
+type CaptureOutcome =
+  | { kind: 'saved'; finalUrl: string }
+  | { kind: 'error'; response: McpToolResponse };
 
 /** How long a graceful browser.close() may take before the process is killed. */
 const BROWSER_CLOSE_GRACE_MS = 5_000;
@@ -67,6 +75,9 @@ export function registerTakeScreenshot(server: McpServer): void {
         return err(`Output path validation failed: ${pathValidation.error}`);
       }
       const dest = pathValidation.path!;
+      // D6: the browser writes a temp file in the validated directory; only a
+      // successful, unblocked capture is committed to `dest` (or a free variant).
+      const tmp = tempPathFor(dest);
 
       // SEC-005: DoS Protection - Limit concurrent Puppeteer instances
       // Try to acquire a permit without waiting. If at capacity, reject immediately
@@ -84,7 +95,7 @@ export function registerTakeScreenshot(server: McpServer): void {
       let timedOut = false;
       let deadlineTimer: NodeJS.Timeout | undefined;
 
-      const capture = async () => {
+      const capture = async (): Promise<CaptureOutcome> => {
         // SEC-001: IP pinning to protect against DNS rebinding attacks
         const browserArgs = [
           '--no-sandbox',
@@ -179,24 +190,30 @@ export function registerTakeScreenshot(server: McpServer): void {
         if (waitForTimeout) await new Promise(r => setTimeout(r, waitForTimeout));
 
         if (blockedNavigation) {
-          return err(`URL validation failed: ${blockedNavigation}`);
+          return { kind: 'error', response: err(`URL validation failed: ${blockedNavigation}`) };
         }
 
         ensureDir(dest);
 
         if (selector) {
           const el = await page.$(selector);
-          if (!el) { return err(`Element not found: ${selector}`); }
-          await el.screenshot({ path: dest });
+          if (!el) { return { kind: 'error', response: err(`Element not found: ${selector}`) }; }
+          await el.screenshot({ path: tmp });
         } else {
-          await page.screenshot({ path: dest, fullPage: fullPage || false });
+          await page.screenshot({ path: tmp, fullPage: fullPage || false });
         }
-        // A navigation may have completed while the capture was in progress
+        // The deadline fired while the capture was writing; finally{} has already
+        // run its cleanup, so remove the late temp file here.
+        if (timedOut) {
+          await unlink(tmp).catch(() => { /* not written */ });
+          throw new Error('deadline exceeded during capture');
+        }
+        // A navigation may have completed while the capture was in progress.
+        // Never commit: finally{} removes the temp file.
         if (blockedNavigation) {
-          await unlink(dest).catch(() => { /* file may not have been written */ });
-          return err(`URL validation failed: ${blockedNavigation}`);
+          return { kind: 'error', response: err(`URL validation failed: ${blockedNavigation}`) };
         }
-        return ok(`Screenshot saved: ${dest}`);
+        return { kind: 'saved', finalUrl: page.url() };
       };
 
       try {
@@ -211,7 +228,14 @@ export function registerTakeScreenshot(server: McpServer): void {
             reject(new Error(`timed out after ${SCREENSHOT_DEADLINE_MS}ms`));
           }, SCREENSHOT_DEADLINE_MS);
         });
-        return await Promise.race([work, deadline]);
+        const outcome = await Promise.race([work, deadline]);
+        // The deadline covers capture only (D8a); it must not fire mid-commit.
+        clearTimeout(deadlineTimer);
+        if (outcome.kind === 'error') return outcome.response;
+        // Commit only after the race resolved successfully, so a timeout never
+        // leaves a final file. The commit never overwrites an existing file.
+        const committed = await commitOutput(tmp, dest);
+        return ok(`Screenshot saved: ${committed.path}`);
       } catch (e) {
         return err(`Screenshot error: ${e instanceof Error ? e.message : e}`);
       } finally {
@@ -224,6 +248,9 @@ export function registerTakeScreenshot(server: McpServer): void {
         }
         // SEC-005: Always release permit to prevent deadlock, even on error
         puppeteerSemaphore.release();
+        // D6: remove the temp file whatever happened (normally already gone after
+        // a commit, so ENOENT is expected). Never let cleanup mask the result.
+        await unlink(tmp).catch(() => { /* already gone */ });
       }
     }
   );

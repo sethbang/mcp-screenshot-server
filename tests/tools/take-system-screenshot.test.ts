@@ -11,17 +11,30 @@ vi.mock('../../src/validators/path.js', () => ({
   validateOutputPath: vi.fn(),
 }));
 
-vi.mock('../../src/utils/helpers.js', () => ({
+vi.mock('../../src/utils/helpers.js', async (importActual) => ({
   ok: (text: string) => ({ content: [{ type: 'text', text }] }),
   err: (text: string) => ({ content: [{ type: 'text', text }], isError: true }),
   timestamp: () => '2024-01-01T00-00-00-000Z',
   ensureDir: vi.fn(),
+  mimeTypeForPath: (await importActual<typeof import('../../src/utils/helpers.js')>()).mimeTypeForPath,
 }));
 
 vi.mock('fs', () => ({
   existsSync: vi.fn(),
   mkdirSync: vi.fn(),
 }));
+
+vi.mock('node:fs/promises', () => ({
+  unlink: vi.fn(),
+}));
+
+vi.mock('../../src/utils/output-file.js', () => ({
+  tempPathFor: (p: string) => p.replace(/[^/]+(\.[a-z]+)$/, '_shot-tmp$1'),
+  commitOutput: vi.fn(),
+}));
+
+const DEST = '/home/user/Desktop/Screenshots/screenshot.png';
+const TMP = '/home/user/Desktop/Screenshots/_shot-tmp.png';
 
 // Mock the screenshot provider module
 // NOTE: vi.mock is hoisted, so we use vi.hoisted() to define the mock provider
@@ -41,8 +54,14 @@ vi.mock('../../src/utils/screenshot-provider.js', () => ({
 }));
 
 import { validateOutputPath } from '../../src/validators/path.js';
+import { commitOutput } from '../../src/utils/output-file.js';
+import { unlink } from 'node:fs/promises';
+import { existsSync } from 'fs';
 
 const mockValidateOutputPath = vi.mocked(validateOutputPath);
+const mockCommitOutput = vi.mocked(commitOutput);
+const mockUnlink = vi.mocked(unlink);
+const mockExistsSync = vi.mocked(existsSync);
 
 // Capture the handler by mocking McpServer
 let capturedHandler: Function;
@@ -71,6 +90,8 @@ describe('take-system-screenshot', () => {
     mockProvider.captureWindow.mockResolvedValue(undefined);
     mockProvider.captureRegion.mockResolvedValue(undefined);
     mockProvider.isAvailable.mockResolvedValue(true);
+    mockUnlink.mockResolvedValue(undefined);
+    mockCommitOutput.mockImplementation(async (_tmp, finalPath) => ({ path: finalPath, renamed: false }));
   });
 
   it('returns error when path validation fails', async () => {
@@ -96,11 +117,49 @@ describe('take-system-screenshot', () => {
 
     const result = await capturedHandler({ mode: 'fullscreen' });
 
+    // The provider writes the temp file, never the final name
     expect(mockProvider.captureFullscreen).toHaveBeenCalledWith(
-      expect.objectContaining({ outputPath: '/home/user/Desktop/Screenshots/screenshot.png' })
+      expect.objectContaining({ outputPath: TMP })
     );
-    expect(result.content[0].text).toContain('System screenshot saved');
+    expect(mockExistsSync).toHaveBeenCalledWith(TMP);
+    expect(mockCommitOutput).toHaveBeenCalledWith(TMP, DEST);
+    expect(result.content[0].text).toBe(`System screenshot saved: ${DEST}`);
     expect(result.isError).toBeUndefined();
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+  });
+
+  it('system: returns renamed path when target exists', async () => {
+    mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+    mockExistsSync.mockReturnValueOnce(true);
+    mockCommitOutput.mockResolvedValueOnce({ path: '/home/user/Desktop/Screenshots/screenshot-1.png', renamed: true });
+
+    const result = await capturedHandler({ mode: 'fullscreen' });
+
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toBe('System screenshot saved: /home/user/Desktop/Screenshots/screenshot-1.png');
+  });
+
+  it('does not commit when the provider throws, and removes the temp file', async () => {
+    mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+    mockProvider.captureFullscreen.mockRejectedValueOnce(new Error('screencapture failed'));
+
+    const result = await capturedHandler({ mode: 'fullscreen' });
+
+    expect(result.isError).toBe(true);
+    expect(mockCommitOutput).not.toHaveBeenCalled();
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+  });
+
+  it('reports a commit failure as a system screenshot error', async () => {
+    mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+    mockExistsSync.mockReturnValueOnce(true);
+    mockCommitOutput.mockRejectedValueOnce(Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' }));
+
+    const result = await capturedHandler({ mode: 'fullscreen' });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('System screenshot error: EACCES: permission denied');
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
   });
 
   it('passes format, delay, display, and includeCursor to provider', async () => {
@@ -143,6 +202,7 @@ describe('take-system-screenshot', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Screenshot failed');
+    expect(mockCommitOutput).not.toHaveBeenCalled();
   });
 
   it('calls captureWindow with windowId in window mode', async () => {

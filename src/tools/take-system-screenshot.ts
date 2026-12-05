@@ -1,11 +1,13 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { existsSync } from 'fs';
+import { unlink } from 'node:fs/promises';
 import { defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
 import { ALLOWED_OUTPUT_DIRS } from '../config/index.js';
 import { validateOutputPath } from '../validators/path.js';
 import { ok, err, timestamp, ensureDir } from '../utils/helpers.js';
 import { getScreenshotProvider } from '../utils/screenshot-provider.js';
+import { tempPathFor, commitOutput } from '../utils/output-file.js';
 
 // No semaphore — system screenshot tools are lightweight (< 100ms, < 10MB)
 
@@ -58,6 +60,7 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
     }) => {
       ensureDefaultDirectory();
 
+      let tmp: string | undefined;
       try {
         // Get the platform-appropriate screenshot provider
         const provider = await getScreenshotProvider();
@@ -75,9 +78,12 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         }
         const dest = pathValidation.path!;
         ensureDir(dest);
+        // D6: the native tool writes a temp file in the validated directory; it is
+        // committed to `dest` (or a free variant) without overwriting anything.
+        tmp = tempPathFor(dest);
 
         const captureOpts = {
-          outputPath: dest,
+          outputPath: tmp,
           format: format as 'png' | 'jpg' | undefined,
           includeCursor,
           delay,
@@ -93,12 +99,15 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
           await provider.captureRegion({ ...captureOpts, ...region });
         }
 
-        if (!existsSync(dest)) return err('Screenshot failed — file not created');
-        return ok(`System screenshot saved: ${dest}`);
+        if (!existsSync(tmp)) return err('Screenshot failed — file not created');
+        const committed = await commitOutput(tmp, dest);
+        return ok(`System screenshot saved: ${committed.path}`);
       } catch (e) {
         return err(
           `System screenshot error: ${e instanceof Error ? e.message : e}`
         );
+      } finally {
+        if (tmp) await unlink(tmp).catch(() => { /* already gone */ });
       }
     }
   );

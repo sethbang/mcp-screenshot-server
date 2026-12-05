@@ -35,12 +35,21 @@ vi.mock('../../src/validators/path.js', () => ({
   validateOutputPath: vi.fn(),
 }));
 
-vi.mock('../../src/utils/helpers.js', () => ({
+vi.mock('../../src/utils/helpers.js', async (importActual) => ({
   ok: (text: string) => ({ content: [{ type: 'text', text }] }),
   err: (text: string) => ({ content: [{ type: 'text', text }], isError: true }),
   timestamp: () => '2024-01-01T00-00-00-000Z',
   ensureDir: vi.fn(),
+  mimeTypeForPath: (await importActual<typeof import('../../src/utils/helpers.js')>()).mimeTypeForPath,
 }));
+
+vi.mock('../../src/utils/output-file.js', () => ({
+  tempPathFor: (p: string) => p.replace(/[^/]+(\.[a-z]+)$/, '_shot-tmp$1'),
+  commitOutput: vi.fn(),
+}));
+
+const DEST = '/home/user/Desktop/Screenshots/screenshot.png';
+const TMP = '/home/user/Desktop/Screenshots/_shot-tmp.png';
 
 // Create mock page and browser
 const mockPage = {
@@ -51,6 +60,7 @@ const mockPage = {
   waitForSelector: vi.fn(),
   $: vi.fn(),
   screenshot: vi.fn(),
+  url: vi.fn(),
 };
 
 const mockProcess = {
@@ -80,7 +90,9 @@ import puppeteer from 'puppeteer';
 import { unlink } from 'node:fs/promises';
 import { validateUrl, isBlockedIp } from '../../src/validators/url.js';
 import { validateOutputPath } from '../../src/validators/path.js';
+import { commitOutput } from '../../src/utils/output-file.js';
 
+const mockCommitOutput = vi.mocked(commitOutput);
 const mockLaunch = vi.mocked(puppeteer.launch);
 const mockValidateUrl = vi.mocked(validateUrl);
 const mockIsBlockedIp = vi.mocked(isBlockedIp);
@@ -115,7 +127,9 @@ describe('take-screenshot', () => {
     mockPage.on.mockReturnValue(undefined);
     mockPage.goto.mockResolvedValue(undefined);
     mockPage.screenshot.mockResolvedValue(undefined);
+    mockPage.url.mockReturnValue('https://example.com/');
     mockUnlink.mockResolvedValue(undefined);
+    mockCommitOutput.mockImplementation(async (_tmp, finalPath) => ({ path: finalPath, renamed: false }));
     mockIsBlockedIp.mockImplementation((ip: string) =>
       ip === '10.0.0.5' ? { blocked: true, reason: 'private network' } : { blocked: false });
     mockProcess.exitCode = null;
@@ -332,7 +346,7 @@ describe('take-screenshot', () => {
       expect(mockSemaphore.release).toHaveBeenCalled();
     });
 
-    it('deletes the file when a blocked navigation lands during capture', async () => {
+    it('web: blocked navigation never commits', async () => {
       mockPage.screenshot.mockImplementationOnce(async () => {
         emitResponses(fakeResponse('https://iframe.example/', '10.0.0.5'));
       });
@@ -340,7 +354,10 @@ describe('take-screenshot', () => {
       const result = await capturedHandler({ url: 'https://example.com' });
 
       expect(result.isError).toBe(true);
-      expect(mockUnlink).toHaveBeenCalledWith('/home/user/Desktop/Screenshots/screenshot.png');
+      expect(result.content[0].text).toContain('iframe.example');
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
     });
 
     it('ignores subresource responses and responses without a remote address', async () => {
@@ -386,6 +403,97 @@ describe('take-screenshot', () => {
 
     expect(popupPage.close).toHaveBeenCalled();
     expect(ownPage.close).not.toHaveBeenCalled();
+  });
+
+  it('web: commits after capture and reports the committed path', async () => {
+    validInputs();
+    mockCommitOutput.mockResolvedValueOnce({ path: '/home/user/Desktop/Screenshots/screenshot-1.png', renamed: true });
+
+    const result = await capturedHandler({ url: 'https://example.com' });
+
+    // The browser writes the temp file, never the final name
+    expect(mockPage.screenshot).toHaveBeenCalledWith(expect.objectContaining({ path: TMP }));
+    expect(mockCommitOutput).toHaveBeenCalledWith(TMP, DEST);
+    // Commit happens after capture has finished, while the permit is still held
+    expect(mockCommitOutput.mock.invocationCallOrder[0])
+      .toBeGreaterThan(mockPage.screenshot.mock.invocationCallOrder[0]);
+    expect(mockCommitOutput.mock.invocationCallOrder[0])
+      .toBeLessThan(mockSemaphore.release.mock.invocationCallOrder[0]);
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toBe('Screenshot saved: /home/user/Desktop/Screenshots/screenshot-1.png');
+    // finally{} removes any leftover temp
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+  });
+
+  it('writes an element capture to the temp file', async () => {
+    validInputs();
+    const el = { screenshot: vi.fn().mockResolvedValue(undefined) };
+    mockPage.$.mockResolvedValueOnce(el);
+
+    const result = await capturedHandler({ url: 'https://example.com', selector: '#hero' });
+
+    expect(el.screenshot).toHaveBeenCalledWith({ path: TMP });
+    expect(mockCommitOutput).toHaveBeenCalledWith(TMP, DEST);
+    expect(result.content[0].text).toBe(`Screenshot saved: ${DEST}`);
+  });
+
+  it('does not commit when the selector matches nothing', async () => {
+    validInputs();
+    mockPage.$.mockResolvedValueOnce(null);
+
+    const result = await capturedHandler({ url: 'https://example.com', selector: '#missing' });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('Element not found: #missing');
+    expect(mockCommitOutput).not.toHaveBeenCalled();
+  });
+
+  it('reports a commit failure as a screenshot error and still cleans up', async () => {
+    validInputs();
+    mockCommitOutput.mockRejectedValueOnce(new Error('no free file name after 1000 attempts'));
+
+    const result = await capturedHandler({ url: 'https://example.com' });
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('Screenshot error: no free file name after 1000 attempts');
+    expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+  });
+
+  it('a slow commit is not cut off by the capture deadline', async () => {
+    vi.useFakeTimers();
+    validInputs();
+    mockCommitOutput.mockImplementationOnce((_tmp, finalPath) =>
+      new Promise(r => setTimeout(() => r({ path: finalPath, renamed: false }), 2000)));
+
+    const pending = capturedHandler({ url: 'https://example.com' });
+    await vi.advanceTimersByTimeAsync(2000);
+    const result = await pending;
+
+    expect(result.content[0].text).toBe(`Screenshot saved: ${DEST}`);
+    // Graceful shutdown, not the timeout path's SIGKILL-only shutdown
+    expect(mockBrowser.close).toHaveBeenCalled();
+  });
+
+  it('web: timeout never commits and removes tmp', async () => {
+    vi.useFakeTimers();
+    validInputs();
+    let finishScreenshot!: () => void;
+    mockPage.screenshot.mockReturnValueOnce(new Promise<void>(r => { finishScreenshot = r; }));
+
+    const pending = capturedHandler({ url: 'https://example.com' });
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await pending;
+
+    expect(result.content[0].text).toContain('timed out after 1000ms');
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+
+    // The abandoned capture finishes writing the temp file after the handler returned
+    mockUnlink.mockClear();
+    finishScreenshot();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mockCommitOutput).not.toHaveBeenCalled();
+    expect(mockUnlink).toHaveBeenCalledWith(TMP);
   });
 
   it('kills the browser and releases the permit when the deadline passes', async () => {
