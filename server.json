@@ -33,7 +33,7 @@
         },
         {
           "name": "SCREENSHOT_INLINE",
-          "description": "Which captures return the image inline to the model: 'web' (default), 'all' (also system screenshots, which sends desktop contents to the model provider), or 'none'.",
+          "description": "Which captures return the image inline to the model: 'web' (default, also when empty), 'all' (also system screenshots, which sends desktop contents to the model provider), or 'none'. An unrecognised value acts as 'none' and logs one warning.",
           "isRequired": false,
           "format": "string"
         }
