@@ -6,10 +6,11 @@ import { defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
 import { ALLOWED_OUTPUT_DIRS, INLINE_POLICY } from '../config/index.js';
 import { validateOutputPath } from '../validators/path.js';
 import { extname } from 'node:path';
-import { okResult, err, timestamp, ensureDir } from '../utils/helpers.js';
+import { err, timestamp, ensureDir } from '../utils/helpers.js';
 import { getScreenshotProvider } from '../utils/screenshot-provider.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
-import { buildInlineImage, inlineEnabledFor, inlineResultParts } from '../utils/inline-image.js';
+import { buildInlineImage, inlineEnabledFor } from '../utils/inline-image.js';
+import { savedResult } from '../utils/saved-result.js';
 import { systemOutputSchema } from './output-schemas.js';
 
 // No semaphore — system screenshot tools are lightweight (< 100ms, < 10MB)
@@ -151,23 +152,15 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         const inlineOutcome = inlineEnabledFor('system', INLINE_POLICY)
           ? await buildInlineImage(committed.path, { signal })
           : undefined;
-        const { inline, image, notes } = inlineResultParts(inlineOutcome);
-        const structured = {
+        return savedResult({
+          label: 'System screenshot saved',
           path: committed.path,
-          ...(committed.renamed ? { requestedPath: dest } : {}),
+          requestedPath: dest,
+          renamed: committed.renamed,
           mimeType: MIME_BY_FORMAT[effectiveFormat],
           bytes: size,
-          inline,
-          mode,
-        };
-        return okResult({
-          text: `System screenshot saved: ${committed.path}`,
-          structured,
-          image,
-          notes: [
-            ...(committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : []),
-            ...notes,
-          ],
+          inlineOutcome,
+          extra: { mode },
         });
       } catch (e) {
         // Key off the signal, not the error: sleep rejects with signal.reason,

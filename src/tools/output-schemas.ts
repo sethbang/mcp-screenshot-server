@@ -31,3 +31,7 @@ export const systemOutputSchema = z.object({
   ...baseOutputShape,
   mode: z.enum(['fullscreen', 'window', 'region']),
 });
+
+export type InlineInfo = z.infer<typeof inlineInfoSchema>;
+export type WebOutput = z.infer<typeof webOutputSchema>;
+export type SystemOutput = z.infer<typeof systemOutputSchema>;

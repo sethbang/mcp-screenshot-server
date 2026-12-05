@@ -21,6 +21,10 @@ export interface CaptureOptions {
    * (and, on Linux, the xdotool lookups). Not covered: the macOS window-by-name
    * lookup (`swift`), which runs to completion; the capture after it then
    * starts already aborted and is killed at once.
+   *
+   * On abort, a provider method rejects with whatever aborted it: the signal's
+   * reason (from sleep) or a Node AbortError (from execFile). Callers must check
+   * signal.aborted, never the error's type or message.
    */
   signal?: AbortSignal;
 }
@@ -124,6 +128,7 @@ export async function commandExists(cmd: string): Promise<boolean> {
 /**
  * Sleep for a given number of seconds (for delay support). Rejects with the
  * signal's reason if the signal aborts (or is already aborted), clearing the timer.
+ * See CaptureOptions.signal for the abort contract.
  */
 export function sleep(seconds: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {

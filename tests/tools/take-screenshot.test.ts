@@ -64,8 +64,8 @@ vi.mock('../../src/utils/helpers.js', async (importActual) => ({
 
 vi.mock('../../src/utils/output-file.js', () => ({
   // Like the real one: same directory, the given extension or the destination's.
-  tempPathFor: (p: string, o: { ext?: string } = {}) =>
-    p.replace(/[^/]+?(\.[A-Za-z]+)?$/, (_m, e?: string) => '_shot-tmp' + (o.ext ?? e ?? '')),
+  tempPathFor: vi.fn((p: string, o: { ext?: string } = {}) =>
+    p.replace(/[^/]+?(\.[A-Za-z]+)?$/, (_m, e?: string) => '_shot-tmp' + (o.ext ?? e ?? ''))),
   commitOutput: vi.fn(),
 }));
 
@@ -115,7 +115,7 @@ import { unlink, stat } from 'node:fs/promises';
 import { webOutputSchema } from '../../src/tools/output-schemas.js';
 import { validateUrl, isBlockedIp } from '../../src/validators/url.js';
 import { validateOutputPath } from '../../src/validators/path.js';
-import { commitOutput } from '../../src/utils/output-file.js';
+import { commitOutput, tempPathFor } from '../../src/utils/output-file.js';
 
 const mockCommitOutput = vi.mocked(commitOutput);
 const mockLaunch = vi.mocked(puppeteer.launch);
@@ -192,6 +192,15 @@ describe('take-screenshot', () => {
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('URL validation failed');
     // Should not have tried to acquire semaphore
+    expect(mockSemaphore.tryAcquire).not.toHaveBeenCalled();
+  });
+
+  it('a tempPathFor failure returns a tool error and never takes a permit', async () => {
+    validInputs();
+    vi.mocked(tempPathFor).mockImplementationOnce(() => { throw new Error('refusing to write /x/_shot-1.png: outside the directory of /y/a.png'); });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('Screenshot error: refusing to write /x/_shot-1.png: outside the directory of /y/a.png');
     expect(mockSemaphore.tryAcquire).not.toHaveBeenCalled();
   });
 
