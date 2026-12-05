@@ -29,6 +29,7 @@ vi.mock('../../src/validators/url.js', () => ({
 
 vi.mock('node:fs/promises', () => ({
   unlink: vi.fn(),
+  stat: vi.fn(),
 }));
 
 vi.mock('../../src/validators/path.js', () => ({
@@ -41,6 +42,7 @@ vi.mock('../../src/utils/helpers.js', async (importActual) => ({
   timestamp: () => '2024-01-01T00-00-00-000Z',
   ensureDir: vi.fn(),
   mimeTypeForPath: (await importActual<typeof import('../../src/utils/helpers.js')>()).mimeTypeForPath,
+  okResult: (await importActual<typeof import('../../src/utils/helpers.js')>()).okResult,
 }));
 
 vi.mock('../../src/utils/output-file.js', () => ({
@@ -87,7 +89,8 @@ vi.mock('puppeteer', () => ({
 }));
 
 import puppeteer from 'puppeteer';
-import { unlink } from 'node:fs/promises';
+import { unlink, stat } from 'node:fs/promises';
+import { webOutputSchema } from '../../src/tools/output-schemas.js';
 import { validateUrl, isBlockedIp } from '../../src/validators/url.js';
 import { validateOutputPath } from '../../src/validators/path.js';
 import { commitOutput } from '../../src/utils/output-file.js';
@@ -97,6 +100,7 @@ const mockLaunch = vi.mocked(puppeteer.launch);
 const mockValidateUrl = vi.mocked(validateUrl);
 const mockIsBlockedIp = vi.mocked(isBlockedIp);
 const mockUnlink = vi.mocked(unlink);
+const mockStat = vi.mocked(stat);
 const mockValidateOutputPath = vi.mocked(validateOutputPath);
 
 // Capture the handler via McpServer mock
@@ -129,6 +133,7 @@ describe('take-screenshot', () => {
     mockPage.screenshot.mockResolvedValue(undefined);
     mockPage.url.mockReturnValue('https://example.com/');
     mockUnlink.mockResolvedValue(undefined);
+    mockStat.mockResolvedValue({ size: 1234 } as Awaited<ReturnType<typeof stat>>);
     mockCommitOutput.mockImplementation(async (_tmp, finalPath) => ({ path: finalPath, renamed: false }));
     mockIsBlockedIp.mockImplementation((ip: string) =>
       ip === '10.0.0.5' ? { blocked: true, reason: 'private network' } : { blocked: false });
@@ -561,5 +566,76 @@ describe('take-screenshot', () => {
     await capturedHandler({ url: 'https://example.com' });
 
     expect(mockProcess.kill).not.toHaveBeenCalled();
+  });
+  describe('structured output', () => {
+    it('first text block is byte-identical: \'Screenshot saved: \' + path', async () => {
+      validInputs();
+      const result = await capturedHandler({ url: 'https://example.com' });
+      expect(result.content[0]).toEqual({ type: 'text', text: 'Screenshot saved: ' + DEST });
+    });
+
+    it('success carries structuredContent with path, mimeType, bytes, inline.included === false, reason \'disabled\'', async () => {
+      validInputs();
+      mockPage.url.mockReturnValue('https://example.com/landing');
+
+      const result = await capturedHandler({ url: 'https://example.com' });
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toEqual({
+        path: DEST,
+        mimeType: 'image/png',
+        bytes: 1234,
+        inline: { included: false, reason: 'disabled' },
+        url: 'https://example.com',
+        finalUrl: 'https://example.com/landing',
+      });
+      expect('requestedPath' in result.structuredContent).toBe(false);
+      expect(mockStat).toHaveBeenCalledWith(DEST);
+      // text + JSON only
+      expect(result.content).toHaveLength(2);
+      expect(JSON.parse(result.content[1].text)).toEqual(result.structuredContent);
+      expect(() => webOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('renamed capture sets requestedPath and a note', async () => {
+      const renamed = '/home/user/Desktop/Screenshots/screenshot-1.png';
+      validInputs();
+      mockCommitOutput.mockResolvedValueOnce({ path: renamed, renamed: true });
+
+      const result = await capturedHandler({ url: 'https://example.com' });
+
+      expect(result.structuredContent.path).toBe(renamed);
+      expect(result.structuredContent.requestedPath).toBe(DEST);
+      expect(mockStat).toHaveBeenCalledWith(renamed);
+      expect(result.content).toEqual([
+        { type: 'text', text: `Screenshot saved: ${renamed}` },
+        { type: 'text', text: `Requested path existed; saved as ${renamed}` },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(() => webOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('err results have no structuredContent', async () => {
+      // URL validation failure
+      mockValidateUrl.mockResolvedValueOnce({ valid: false, error: 'blocked' });
+      const r1 = await capturedHandler({ url: 'http://10.0.0.1' });
+      // Element not found
+      validInputs();
+      mockPage.$.mockResolvedValueOnce(null);
+      const r2 = await capturedHandler({ url: 'https://example.com', selector: '#nope' });
+      // Browser failure
+      validInputs();
+      mockPage.goto.mockRejectedValueOnce(new Error('net::ERR'));
+      const r3 = await capturedHandler({ url: 'https://example.com' });
+      // stat failure after commit
+      validInputs();
+      mockStat.mockRejectedValueOnce(new Error('ENOENT'));
+      const r4 = await capturedHandler({ url: 'https://example.com' });
+
+      for (const r of [r1, r2, r3, r4]) {
+        expect(r.isError).toBe(true);
+        expect(r.structuredContent).toBeUndefined();
+      }
+    });
   });
 });

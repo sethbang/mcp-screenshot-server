@@ -64,6 +64,24 @@ describe('MCP protocol — tool listing', () => {
   });
 });
 
+describe('MCP protocol — output schemas', () => {
+  it('tools/list exposes outputSchema with path and inline for both tools', async () => {
+    const { tools } = await client.listTools();
+    for (const name of ['take_screenshot', 'take_system_screenshot']) {
+      const tool = tools.find(t => t.name === name);
+      expect(tool?.outputSchema, name).toBeDefined();
+      expect(tool!.outputSchema!.properties).toHaveProperty('path');
+      expect(tool!.outputSchema!.properties).toHaveProperty('inline');
+      expect(tool!.outputSchema!.properties).toHaveProperty('bytes');
+      expect(tool!.outputSchema!.properties).toHaveProperty('mimeType');
+    }
+    const web = tools.find(t => t.name === 'take_screenshot')!;
+    expect(web.outputSchema!.properties).toHaveProperty('finalUrl');
+    const sys = tools.find(t => t.name === 'take_system_screenshot')!;
+    expect(sys.outputSchema!.properties).toHaveProperty('mode');
+  });
+});
+
 describe('MCP protocol — take_screenshot SSRF prevention', () => {
   it('blocks cloud metadata IP through the protocol', async () => {
     const result = await client.callTool({
@@ -123,6 +141,10 @@ describe('MCP protocol — take_system_screenshot', () => {
       expect(result.isError).toBeUndefined();
       const text = (result.content as any)[0]?.text;
       expect(text).toContain('System screenshot saved');
+      const sc = result.structuredContent as Record<string, any>;
+      expect(sc.path).toBe(text.replace('System screenshot saved: ', ''));
+      expect(sc.mode).toBe('fullscreen');
+      expect(sc.inline).toEqual({ included: false, reason: 'disabled' });
     },
     30_000,
   );

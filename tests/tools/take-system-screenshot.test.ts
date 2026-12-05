@@ -17,6 +17,7 @@ vi.mock('../../src/utils/helpers.js', async (importActual) => ({
   timestamp: () => '2024-01-01T00-00-00-000Z',
   ensureDir: vi.fn(),
   mimeTypeForPath: (await importActual<typeof import('../../src/utils/helpers.js')>()).mimeTypeForPath,
+  okResult: (await importActual<typeof import('../../src/utils/helpers.js')>()).okResult,
 }));
 
 vi.mock('fs', () => ({
@@ -26,6 +27,7 @@ vi.mock('fs', () => ({
 
 vi.mock('node:fs/promises', () => ({
   unlink: vi.fn(),
+  stat: vi.fn(),
 }));
 
 vi.mock('../../src/utils/output-file.js', () => ({
@@ -55,12 +57,14 @@ vi.mock('../../src/utils/screenshot-provider.js', () => ({
 
 import { validateOutputPath } from '../../src/validators/path.js';
 import { commitOutput } from '../../src/utils/output-file.js';
-import { unlink } from 'node:fs/promises';
+import { unlink, stat } from 'node:fs/promises';
+import { systemOutputSchema } from '../../src/tools/output-schemas.js';
 import { existsSync } from 'fs';
 
 const mockValidateOutputPath = vi.mocked(validateOutputPath);
 const mockCommitOutput = vi.mocked(commitOutput);
 const mockUnlink = vi.mocked(unlink);
+const mockStat = vi.mocked(stat);
 const mockExistsSync = vi.mocked(existsSync);
 
 // Capture the handler by mocking McpServer
@@ -91,6 +95,7 @@ describe('take-system-screenshot', () => {
     mockProvider.captureRegion.mockResolvedValue(undefined);
     mockProvider.isAvailable.mockResolvedValue(true);
     mockUnlink.mockResolvedValue(undefined);
+    mockStat.mockResolvedValue({ size: 777 } as Awaited<ReturnType<typeof stat>>);
     mockCommitOutput.mockImplementation(async (_tmp, finalPath) => ({ path: finalPath, renamed: false }));
   });
 
@@ -314,5 +319,78 @@ describe('take-system-screenshot', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('No screenshot tools found');
+  });
+  describe('structured output', () => {
+    // An earlier test ("provider is unavailable") leaves a queued once-value behind.
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it('first text block is byte-identical: \'System screenshot saved: \' + path', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const result = await capturedHandler({ mode: 'fullscreen' });
+      expect(result.content[0]).toEqual({ type: 'text', text: 'System screenshot saved: ' + DEST });
+    });
+
+    it('success carries structuredContent with path, mimeType, bytes, inline.included === false, reason \'disabled\'', async () => {
+      const jpg = '/home/user/Desktop/Screenshots/shot.jpg';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: jpg });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'region', format: 'jpg', region: { x: 0, y: 0, width: 10, height: 10 } });
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent).toEqual({
+        path: jpg,
+        mimeType: 'image/jpeg',
+        bytes: 777,
+        inline: { included: false, reason: 'disabled' },
+        mode: 'region',
+      });
+      expect('requestedPath' in result.structuredContent).toBe(false);
+      expect(mockStat).toHaveBeenCalledWith(jpg);
+      expect(result.content).toHaveLength(2);
+      expect(JSON.parse(result.content[1].text)).toEqual(result.structuredContent);
+      expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('renamed capture sets requestedPath and a note', async () => {
+      const renamed = '/home/user/Desktop/Screenshots/screenshot-1.png';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockCommitOutput.mockResolvedValueOnce({ path: renamed, renamed: true });
+
+      const result = await capturedHandler({ mode: 'fullscreen' });
+
+      expect(result.structuredContent.path).toBe(renamed);
+      expect(result.structuredContent.requestedPath).toBe(DEST);
+      expect(result.structuredContent.mode).toBe('fullscreen');
+      expect(result.content).toEqual([
+        { type: 'text', text: `System screenshot saved: ${renamed}` },
+        { type: 'text', text: `Requested path existed; saved as ${renamed}` },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('err results have no structuredContent', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: false, error: 'nope' });
+      const r1 = await capturedHandler({ mode: 'fullscreen' });
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      const r2 = await capturedHandler({ mode: 'region' });
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(false);
+      const r3 = await capturedHandler({ mode: 'fullscreen' });
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockProvider.captureFullscreen.mockRejectedValueOnce(new Error('boom'));
+      const r4 = await capturedHandler({ mode: 'fullscreen' });
+
+      for (const r of [r1, r2, r3, r4]) {
+        expect(r.isError).toBe(true);
+        expect(r.structuredContent).toBeUndefined();
+      }
+    });
   });
 });

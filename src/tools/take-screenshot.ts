@@ -1,14 +1,15 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { unlink } from 'node:fs/promises';
+import { stat, unlink } from 'node:fs/promises';
 import puppeteer, { type Browser } from 'puppeteer';
 import { puppeteerSemaphore, defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
 import { ALLOWED_OUTPUT_DIRS, MAX_CONCURRENT_SCREENSHOTS, ALLOW_LOCAL, SCREENSHOT_DEADLINE_MS } from '../config/index.js';
 import { validateUrl, isBlockedIp } from '../validators/url.js';
 import { validateOutputPath } from '../validators/path.js';
-import { ok, err, timestamp, ensureDir } from '../utils/helpers.js';
+import { okResult, err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
 import type { McpToolResponse } from '../types/index.js';
+import { webOutputSchema } from './output-schemas.js';
 
 /**
  * Result of the capture phase. Only `saved` is ever committed to the final path;
@@ -59,6 +60,7 @@ export function registerTakeScreenshot(server: McpServer): void {
         waitForTimeout: z.number().min(0).max(30000).optional().describe('Delay in ms'),
         outputPath: z.string().optional().describe('Absolute path, or relative to home dir'),
       }),
+      outputSchema: webOutputSchema,
     },
     async ({ url, width, height, fullPage, selector, waitForSelector, waitForTimeout, outputPath: custom }) => {
       ensureDefaultDirectory(); // Ensure the default directory exists
@@ -237,7 +239,21 @@ export function registerTakeScreenshot(server: McpServer): void {
         // Commit only after the race resolved successfully, so a timeout never
         // leaves a final file. The commit never overwrites an existing file.
         const committed = await commitOutput(tmp, dest);
-        return ok(`Screenshot saved: ${committed.path}`);
+        const { size } = await stat(committed.path);
+        const structured = {
+          path: committed.path,
+          ...(committed.renamed ? { requestedPath: dest } : {}),
+          mimeType: mimeTypeForPath(committed.path),
+          bytes: size,
+          inline: { included: false, reason: 'disabled' },
+          url,
+          finalUrl: outcome.finalUrl,
+        };
+        return okResult({
+          text: `Screenshot saved: ${committed.path}`,
+          structured,
+          notes: committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : undefined,
+        });
       } catch (e) {
         return err(`Screenshot error: ${e instanceof Error ? e.message : e}`);
       } finally {

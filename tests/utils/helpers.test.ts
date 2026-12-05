@@ -11,7 +11,7 @@ vi.mock('fs', async (importOriginal) => {
 });
 
 // Import after mock setup so the module gets the mocked fs
-import { ok, err, timestamp, ensureDir } from '../../src/utils/helpers.js';
+import { ok, err, okResult, timestamp, ensureDir } from '../../src/utils/helpers.js';
 
 const mockExistsSync = vi.mocked(existsSync);
 const mockMkdirSync = vi.mocked(mkdirSync);
@@ -23,6 +23,40 @@ describe('ok', () => {
       content: [{ type: 'text', text: 'success message' }],
     });
     expect(result.isError).toBeUndefined();
+  });
+});
+
+describe('okResult', () => {
+  const structured = { path: '/a/b.png', mimeType: 'image/png', bytes: 42, inline: { included: false, reason: 'disabled' } };
+
+  it('okResult orders text, image, notes, json', () => {
+    const image = { type: 'image' as const, data: 'AAAA', mimeType: 'image/jpeg' };
+    const result = okResult({ text: 'Screenshot saved: /a/b.png', structured, image, notes: ['note one', 'note two'] });
+    expect(result.content).toEqual([
+      { type: 'text', text: 'Screenshot saved: /a/b.png' },
+      image,
+      { type: 'text', text: 'note one' },
+      { type: 'text', text: 'note two' },
+      { type: 'text', text: JSON.stringify(structured) },
+    ]);
+    const last = result.content[result.content.length - 1];
+    expect(last.type).toBe('text');
+    expect(JSON.parse((last as { text: string }).text)).toEqual(structured);
+    expect(result.structuredContent).toBe(structured);
+    expect(result.isError).toBeUndefined();
+  });
+
+  it('okResult without image or notes returns exactly 2 blocks', () => {
+    const result = okResult({ text: 'saved', structured });
+    expect(result.content).toEqual([
+      { type: 'text', text: 'saved' },
+      { type: 'text', text: JSON.stringify(structured) },
+    ]);
+    expect(result.structuredContent).toEqual(structured);
+  });
+
+  it('okResult with an empty notes array adds no note blocks', () => {
+    expect(okResult({ text: 'saved', structured, notes: [] }).content).toHaveLength(2);
   });
 });
 

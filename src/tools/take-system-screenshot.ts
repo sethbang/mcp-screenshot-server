@@ -1,13 +1,14 @@
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { existsSync } from 'fs';
-import { unlink } from 'node:fs/promises';
+import { stat, unlink } from 'node:fs/promises';
 import { defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
 import { ALLOWED_OUTPUT_DIRS } from '../config/index.js';
 import { validateOutputPath } from '../validators/path.js';
-import { ok, err, timestamp, ensureDir } from '../utils/helpers.js';
+import { okResult, err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
 import { getScreenshotProvider } from '../utils/screenshot-provider.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
+import { systemOutputSchema } from './output-schemas.js';
 
 // No semaphore — system screenshot tools are lightweight (< 100ms, < 10MB)
 
@@ -48,6 +49,7 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
           .optional()
           .describe('Absolute path, or relative to home dir'),
       }),
+      outputSchema: systemOutputSchema,
     },
     async ({
       mode,
@@ -103,7 +105,20 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
 
         if (!existsSync(tmp)) return err('Screenshot failed — file not created');
         const committed = await commitOutput(tmp, dest);
-        return ok(`System screenshot saved: ${committed.path}`);
+        const { size } = await stat(committed.path);
+        const structured = {
+          path: committed.path,
+          ...(committed.renamed ? { requestedPath: dest } : {}),
+          mimeType: mimeTypeForPath(committed.path),
+          bytes: size,
+          inline: { included: false, reason: 'disabled' },
+          mode,
+        };
+        return okResult({
+          text: `System screenshot saved: ${committed.path}`,
+          structured,
+          notes: committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : undefined,
+        });
       } catch (e) {
         return err(
           `System screenshot error: ${e instanceof Error ? e.message : e}`

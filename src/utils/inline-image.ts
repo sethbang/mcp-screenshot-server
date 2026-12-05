@@ -13,9 +13,7 @@ import {
 } from '../config/index.js';
 import { inlineSemaphore } from '../config/runtime.js';
 import type { Semaphore } from './semaphore.js';
-
-// TODO(task4): import from types once it exists
-export type ImageBlock = { type: 'image'; data: string; mimeType: string };
+import type { ImageBlock } from '../types/index.js';
 
 export type InlineOutcome =
   | { ok: true; image: ImageBlock; width: number; height: number; cropped: boolean }
