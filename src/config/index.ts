@@ -67,6 +67,12 @@ export const ALLOWED_OUTPUT_DIRS: readonly string[] = [
  */
 export const SAFE_APP_NAME_PATTERN = /^[a-zA-Z0-9 \-_]+$/;
 
+/** On abort, how long a capture child gets after SIGTERM before it is sent SIGKILL. */
+export const CHILD_KILL_ESCALATE_MS = 1_000;
+
+/** On abort, how long to wait for a capture child to exit before rejecting anyway. */
+export const CHILD_EXIT_WAIT_MS = 5_000;
+
 // ============================================================================
 // Inline image policy (SCREENSHOT_INLINE)
 // ============================================================================
