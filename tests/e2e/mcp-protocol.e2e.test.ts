@@ -13,6 +13,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../src/server.js';
 import { createTestServer } from '../helpers/test-server.js';
@@ -289,6 +290,7 @@ describe('MCP protocol — metadata and server options', () => {
       return result;
     } finally {
       child.kill();
+      await once(child, 'exit');
     }
   }
 

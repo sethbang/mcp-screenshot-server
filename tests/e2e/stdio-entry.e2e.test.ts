@@ -14,6 +14,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { Client } from '@modelcontextprotocol/client';
 import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio';
+import { connectBuiltServer } from '../helpers/built-server.js';
 
 const pkg = JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf8')) as {
   name: string;
@@ -72,4 +73,9 @@ describe('published entry point over stdio', () => {
     expect(result.isError).toBe(true);
     expect((result.content as any)[0]?.text).toContain('URL validation failed');
   });
+
+  it('connectBuiltServer reports the server\'s stderr when it exits on start', async () => {
+    await expect(connectBuiltServer({ NODE_OPTIONS: '--require=/nonexistent-preload.cjs' }))
+      .rejects.toThrow(/exited before connecting[\s\S]*nonexistent-preload/);
+  }, 5_000);
 });
