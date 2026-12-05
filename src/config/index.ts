@@ -25,6 +25,12 @@ export const MAX_CONCURRENT_SCREENSHOTS = 3;
 export const SCREENSHOT_DEADLINE_MS = 120_000;
 
 /**
+ * Explicit Chromium launch timeout. The finally{} wait for a still-pending
+ * launch in the web tool is bounded by this.
+ */
+export const BROWSER_LAUNCH_TIMEOUT_MS = 30_000;
+
+/**
  * When true, allows loopback addresses (127.x.x.x, ::1, localhost) in URL validation.
  * All other private/reserved ranges remain blocked regardless of this setting.
  * Useful for screenshotting local dev servers. Off by default for SSRF safety.

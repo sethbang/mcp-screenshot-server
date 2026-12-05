@@ -116,8 +116,10 @@ import { webOutputSchema } from '../../src/tools/output-schemas.js';
 import { validateUrl, isBlockedIp } from '../../src/validators/url.js';
 import { validateOutputPath } from '../../src/validators/path.js';
 import { commitOutput, tempPathFor } from '../../src/utils/output-file.js';
+import { ensureDir } from '../../src/utils/helpers.js';
 
 const mockCommitOutput = vi.mocked(commitOutput);
+const mockEnsureDir = vi.mocked(ensureDir);
 const mockLaunch = vi.mocked(puppeteer.launch);
 const mockValidateUrl = vi.mocked(validateUrl);
 const mockIsBlockedIp = vi.mocked(isBlockedIp);
@@ -995,6 +997,47 @@ describe('take-screenshot', () => {
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent.inline).toEqual({ included: false, reason: 'cancelled' });
       expect(notify.mock.calls.map(([n]) => n.params.progress)).toEqual([1, 2, 3, 4]);
+    });
+
+    it('launches Chromium with an explicit 30 s timeout', async () => {
+      validInputs();
+
+      await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(mockLaunch).toHaveBeenCalledWith(expect.objectContaining({ timeout: 30_000 }));
+    });
+
+    it('a cancel during navigation never creates the output directory', async () => {
+      validInputs();
+      const ac = new AbortController();
+      mockPage.goto.mockImplementationOnce(async () => {
+        ac.abort();
+        return undefined;
+      });
+      const { ctx } = makeCtx({ signal: ac.signal });
+
+      await capturedHandler({ url: 'https://example.com' }, ctx);
+      await new Promise(r => setTimeout(r, 20));
+
+      expect(mockEnsureDir).not.toHaveBeenCalled();
+    });
+
+    it('no progress notification after the capture is killed (stages 2-4)', async () => {
+      validInputs();
+      const ac = new AbortController();
+      const { ctx, notify } = makeCtx({ progressToken: 'tok-k', signal: ac.signal });
+      let before = -1;
+      mockPage.goto.mockImplementationOnce(async () => {
+        before = notify.mock.calls.length;
+        ac.abort();
+        return undefined;
+      });
+
+      await capturedHandler({ url: 'https://example.com' }, ctx);
+      await new Promise(r => setTimeout(r, 20));
+
+      expect(before).toBeGreaterThan(0);
+      expect(notify.mock.calls.length).toBe(before);
     });
 
     it('web: emits 4 capture-stage progress notifications with total 5 when a progressToken is set', async () => {
