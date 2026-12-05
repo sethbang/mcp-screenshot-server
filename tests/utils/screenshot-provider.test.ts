@@ -60,9 +60,12 @@ describe('screenshot-provider utilities', () => {
       vi.useFakeTimers();
       try {
         const ac = new AbortController();
+        const removeSpy = vi.spyOn(ac.signal, 'removeEventListener');
         const promise = sleep(1, ac.signal);
         vi.advanceTimersByTime(1000);
         await expect(promise).resolves.toBeUndefined();
+        expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+        expect(vi.getTimerCount()).toBe(0);
       } finally {
         vi.useRealTimers();
       }

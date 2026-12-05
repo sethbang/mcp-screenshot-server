@@ -620,6 +620,20 @@ describe('take-system-screenshot', () => {
       expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
     });
 
+    it('system, policy all: inlines the committed (renamed) path', async () => {
+      const RENAMED = '/home/user/Desktop/Screenshots/screenshot-1.png';
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockCommitOutput.mockResolvedValueOnce({ path: RENAMED, renamed: true });
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: true, image: IMAGE, width: 1568, height: 980, cropped: false });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(mockBuildInlineImage.mock.calls[0][0]).toBe(RENAMED);
+      expect(result.structuredContent.path).toBe(RENAMED);
+    });
+
     it('system, policy none: never inlines', async () => {
       inlineState.policy = 'none';
       mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
