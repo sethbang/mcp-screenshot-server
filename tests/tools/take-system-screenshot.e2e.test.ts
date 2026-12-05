@@ -5,6 +5,7 @@
  * are produced. Skipped on non-macOS platforms.
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+import { makeCtx } from '../helpers/ctx.js';
 import { existsSync, readFileSync } from 'node:fs';
 import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
 
@@ -52,7 +53,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
     const result = await capturedHandler({
       mode: 'fullscreen',
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('System screenshot saved');
@@ -72,7 +73,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
       mode: 'region',
       region: { x: 0, y: 0, width: 100, height: 100 },
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(existsSync(dest)).toBe(true);
@@ -85,7 +86,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
       mode: 'fullscreen',
       format: 'jpg',
       outputPath: dest,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(existsSync(dest)).toBe(true);
@@ -101,7 +102,7 @@ describe.skipIf(!isMacOS)('take_system_screenshot — real screencapture', () =>
     const result = await capturedHandler({
       mode: 'fullscreen',
       outputPath: `${tmp.allowed}/../../etc/test.png`,
-    });
+    }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Output path validation failed');

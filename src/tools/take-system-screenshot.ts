@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { existsSync } from 'fs';
 import { stat, unlink } from 'node:fs/promises';
@@ -61,7 +61,9 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
       format,
       delay,
       outputPath: custom,
-    }) => {
+    }, ctx: ServerContext) => {
+      // D8: client cancellation, threaded to the provider's execFile and sleep.
+      const signal = ctx.mcpReq.signal;
       ensureDefaultDirectory();
 
       let tmp: string | undefined;
@@ -92,6 +94,7 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
           includeCursor,
           delay,
           display,
+          signal,
         };
 
         if (mode === 'fullscreen') {
@@ -108,6 +111,9 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         // saved, and no later step may turn that into an error (a retry would leave
         // an orphaned duplicate via auto-rename). The copy is byte-identical.
         const { size } = await stat(tmp);
+        // D8a: a cancel before the commit leaves no final file; finally{} removes
+        // the temp file. (The client never sees this result.)
+        if (signal.aborted) return err('System screenshot cancelled');
         const committed = await commitOutput(tmp, dest);
         const structured = {
           path: committed.path,
@@ -123,6 +129,9 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
           notes: committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : undefined,
         });
       } catch (e) {
+        // Key off the signal, not the error: sleep rejects with signal.reason,
+        // an aborted execFile with a Node AbortError.
+        if (signal.aborted) return err('System screenshot cancelled');
         return err(
           `System screenshot error: ${e instanceof Error ? e.message : e}`
         );

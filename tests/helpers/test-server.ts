@@ -52,6 +52,11 @@ export function createTestServer(): Promise<TestServer> {
       } else if (url.startsWith('/popup-target')) {
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end('<html><body>Popup</body></html>');
+      } else if (url.startsWith('/slow')) {
+        // Never responds: holds a navigation open until the client gives up.
+        // close() drops the socket.
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.write('<html><body>Loading');
       } else if (url === '/redirect-ok') {
         res.writeHead(302, { Location: '/simple.html' });
         res.end();
@@ -77,7 +82,11 @@ export function createTestServer(): Promise<TestServer> {
       resolve({
         url: `http://127.0.0.1:${addr.port}`,
         requests,
-        close: () => new Promise<void>((res, rej) => server.close(err => err ? rej(err) : res())),
+        close: () => new Promise<void>((res, rej) => {
+          server.close(err => err ? rej(err) : res());
+          // Drop held-open sockets (e.g. /slow) so close() can finish.
+          server.closeAllConnections();
+        }),
       });
     });
   });

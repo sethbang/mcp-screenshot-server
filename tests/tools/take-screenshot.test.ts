@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { makeCtx } from '../helpers/ctx.js';
 
 // Mock config/runtime before imports
 const mockSemaphore = {
@@ -163,7 +164,7 @@ describe('take-screenshot', () => {
       error: 'Invalid URL format',
     });
 
-    const result = await capturedHandler({ url: 'not-a-url' });
+    const result = await capturedHandler({ url: 'not-a-url' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('URL validation failed');
@@ -182,7 +183,7 @@ describe('take-screenshot', () => {
       error: 'Path outside allowed directories',
     });
 
-    const result = await capturedHandler({ url: 'https://example.com' });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Output path validation failed');
@@ -202,7 +203,7 @@ describe('take-screenshot', () => {
     });
     mockSemaphore.tryAcquire.mockReturnValueOnce(false);
 
-    const result = await capturedHandler({ url: 'https://example.com' });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Concurrent screenshot limit reached');
@@ -219,7 +220,7 @@ describe('take-screenshot', () => {
       path: '/home/user/Desktop/Screenshots/screenshot.png',
     });
 
-    const result = await capturedHandler({ url: 'https://example.com' });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(result.content[0].text).toContain('Screenshot saved');
     expect(result.isError).toBeUndefined();
@@ -239,7 +240,7 @@ describe('take-screenshot', () => {
     });
     mockPage.goto.mockRejectedValueOnce(new Error('Navigation timeout'));
 
-    const result = await capturedHandler({ url: 'https://example.com' });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Screenshot error');
@@ -259,7 +260,7 @@ describe('take-screenshot', () => {
     });
     mockBrowser.close.mockRejectedValueOnce(new Error('browser already closed'));
 
-    const result = await capturedHandler({ url: 'https://example.com' });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     // Should still return ok (browser close error is swallowed)
     expect(result.content[0].text).toContain('Screenshot saved');
@@ -277,7 +278,7 @@ describe('take-screenshot', () => {
       path: '/home/user/Desktop/Screenshots/screenshot.png',
     });
 
-    await capturedHandler({ url: 'https://example.com' });
+    await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(mockLaunch).toHaveBeenCalledWith(expect.objectContaining({
       args: expect.arrayContaining([
@@ -297,7 +298,7 @@ describe('take-screenshot', () => {
       path: '/home/user/Desktop/Screenshots/screenshot.png',
     });
 
-    await capturedHandler({ url: 'https://ipv6host.example' });
+    await capturedHandler({ url: 'https://ipv6host.example' }, makeCtx().ctx);
 
     expect(mockLaunch).toHaveBeenCalledWith(expect.objectContaining({
       args: expect.arrayContaining([
@@ -342,7 +343,7 @@ describe('take-screenshot', () => {
         );
       });
 
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('rebind.example');
@@ -356,7 +357,7 @@ describe('take-screenshot', () => {
         emitResponses(fakeResponse('https://iframe.example/', '10.0.0.5'));
       });
 
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('iframe.example');
@@ -374,7 +375,7 @@ describe('take-screenshot', () => {
         );
       });
 
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       expect(result.content[0].text).toContain('Screenshot saved');
       expect(mockIsBlockedIp).toHaveBeenCalledTimes(1);
@@ -385,7 +386,7 @@ describe('take-screenshot', () => {
   it('keeps Chromium\'s popup blocker enabled', async () => {
     validInputs();
 
-    await capturedHandler({ url: 'https://example.com' });
+    await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(mockLaunch).toHaveBeenCalledWith(expect.objectContaining({
       ignoreDefaultArgs: expect.arrayContaining(['--disable-popup-blocking']),
@@ -395,7 +396,7 @@ describe('take-screenshot', () => {
   it('closes any popup target that slips past the blocker', async () => {
     validInputs();
 
-    await capturedHandler({ url: 'https://example.com' });
+    await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     const handler = mockBrowser.on.mock.calls.find(([event]) => event === 'targetcreated')?.[1];
     expect(handler).toBeTypeOf('function');
@@ -414,7 +415,7 @@ describe('take-screenshot', () => {
     validInputs();
     mockCommitOutput.mockResolvedValueOnce({ path: '/home/user/Desktop/Screenshots/screenshot-1.png', renamed: true });
 
-    const result = await capturedHandler({ url: 'https://example.com' });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     // The browser writes the temp file, never the final name
     expect(mockPage.screenshot).toHaveBeenCalledWith(expect.objectContaining({ path: TMP }));
@@ -435,7 +436,7 @@ describe('take-screenshot', () => {
     const el = { screenshot: vi.fn().mockResolvedValue(undefined) };
     mockPage.$.mockResolvedValueOnce(el);
 
-    const result = await capturedHandler({ url: 'https://example.com', selector: '#hero' });
+    const result = await capturedHandler({ url: 'https://example.com', selector: '#hero' }, makeCtx().ctx);
 
     expect(el.screenshot).toHaveBeenCalledWith({ path: TMP });
     expect(mockCommitOutput).toHaveBeenCalledWith(TMP, DEST);
@@ -446,7 +447,7 @@ describe('take-screenshot', () => {
     validInputs();
     mockPage.$.mockResolvedValueOnce(null);
 
-    const result = await capturedHandler({ url: 'https://example.com', selector: '#missing' });
+    const result = await capturedHandler({ url: 'https://example.com', selector: '#missing' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toBe('Element not found: #missing');
@@ -457,7 +458,7 @@ describe('take-screenshot', () => {
     validInputs();
     mockCommitOutput.mockRejectedValueOnce(new Error('no free file name after 1000 attempts'));
 
-    const result = await capturedHandler({ url: 'https://example.com' });
+    const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toBe('Screenshot error: no free file name after 1000 attempts');
@@ -471,7 +472,7 @@ describe('take-screenshot', () => {
     mockCommitOutput.mockImplementationOnce((_tmp, finalPath) =>
       new Promise(r => setTimeout(() => r({ path: finalPath, renamed: false }), 2000)));
 
-    const pending = capturedHandler({ url: 'https://example.com' });
+    const pending = capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
     await vi.advanceTimersByTimeAsync(2000);
     const result = await pending;
 
@@ -486,7 +487,7 @@ describe('take-screenshot', () => {
     let finishScreenshot!: () => void;
     mockPage.screenshot.mockReturnValueOnce(new Promise<void>(r => { finishScreenshot = r; }));
 
-    const pending = capturedHandler({ url: 'https://example.com' });
+    const pending = capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
     await vi.advanceTimersByTimeAsync(1000);
     const result = await pending;
 
@@ -507,7 +508,7 @@ describe('take-screenshot', () => {
     // Simulates the popup wedge: screenshot() never settles
     mockPage.screenshot.mockReturnValueOnce(new Promise(() => {}));
 
-    const pending = capturedHandler({ url: 'https://example.com' });
+    const pending = capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
     await vi.advanceTimersByTimeAsync(1000);
     const result = await pending;
 
@@ -532,7 +533,7 @@ describe('take-screenshot', () => {
       } as any);
     }));
 
-    const pending = capturedHandler({ url: 'https://example.com' });
+    const pending = capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
     await vi.advanceTimersByTimeAsync(1000);
     const result = await pending;
     expect(result.content[0].text).toContain('timed out');
@@ -550,7 +551,7 @@ describe('take-screenshot', () => {
     validInputs();
     mockBrowser.close.mockReturnValueOnce(new Promise(() => {}));
 
-    const pending = capturedHandler({ url: 'https://example.com' });
+    const pending = capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
     await vi.advanceTimersByTimeAsync(5000);
     const result = await pending;
 
@@ -563,14 +564,14 @@ describe('take-screenshot', () => {
     validInputs();
     mockBrowser.close.mockImplementationOnce(async () => { mockProcess.exitCode = 0; });
 
-    await capturedHandler({ url: 'https://example.com' });
+    await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
     expect(mockProcess.kill).not.toHaveBeenCalled();
   });
   describe('structured output', () => {
     it('first text block is byte-identical: \'Screenshot saved: \' + path', async () => {
       validInputs();
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
       expect(result.content[0]).toEqual({ type: 'text', text: 'Screenshot saved: ' + DEST });
     });
 
@@ -578,7 +579,7 @@ describe('take-screenshot', () => {
       validInputs();
       mockPage.url.mockReturnValue('https://example.com/landing');
 
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent).toEqual({
@@ -604,7 +605,7 @@ describe('take-screenshot', () => {
       validInputs();
       mockCommitOutput.mockResolvedValueOnce({ path: renamed, renamed: true });
 
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       expect(result.structuredContent.path).toBe(renamed);
       expect(result.structuredContent.requestedPath).toBe(DEST);
@@ -621,15 +622,15 @@ describe('take-screenshot', () => {
     it('err results have no structuredContent', async () => {
       // URL validation failure
       mockValidateUrl.mockResolvedValueOnce({ valid: false, error: 'blocked' });
-      const r1 = await capturedHandler({ url: 'http://10.0.0.1' });
+      const r1 = await capturedHandler({ url: 'http://10.0.0.1' }, makeCtx().ctx);
       // Element not found
       validInputs();
       mockPage.$.mockResolvedValueOnce(null);
-      const r2 = await capturedHandler({ url: 'https://example.com', selector: '#nope' });
+      const r2 = await capturedHandler({ url: 'https://example.com', selector: '#nope' }, makeCtx().ctx);
       // Browser failure
       validInputs();
       mockPage.goto.mockRejectedValueOnce(new Error('net::ERR'));
-      const r3 = await capturedHandler({ url: 'https://example.com' });
+      const r3 = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       for (const r of [r1, r2, r3]) {
         expect(r.isError).toBe(true);
@@ -640,7 +641,7 @@ describe('take-screenshot', () => {
       validInputs();
       mockStat.mockRejectedValueOnce(new Error('ENOENT: temp gone'));
 
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toBeUndefined();
@@ -650,11 +651,106 @@ describe('take-screenshot', () => {
 
     it('once the commit succeeds, no filesystem call follows that could turn it into an error', async () => {
       validInputs();
-      const result = await capturedHandler({ url: 'https://example.com' });
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
 
       expect(result.isError).toBeUndefined();
       const commitAt = mockCommitOutput.mock.invocationCallOrder[0];
       for (const at of mockStat.mock.invocationCallOrder) expect(at).toBeLessThan(commitAt);
+    });
+  });
+
+  describe('cancellation and progress', () => {
+    it('web: already-aborted signal returns err before acquiring the semaphore', async () => {
+      validInputs();
+      const ac = new AbortController();
+      ac.abort();
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('Screenshot cancelled');
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockSemaphore.tryAcquire).not.toHaveBeenCalled();
+      expect(mockSemaphore.release).not.toHaveBeenCalled();
+      expect(mockLaunch).not.toHaveBeenCalled();
+    });
+
+    it('web: abort mid-capture force-kills the browser and releases the permit', async () => {
+      validInputs();
+      const ac = new AbortController();
+      // Navigation hangs; the client cancels while it is pending
+      mockPage.goto.mockImplementationOnce(() => {
+        setTimeout(() => ac.abort(), 0);
+        return new Promise(() => {});
+      });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('Screenshot cancelled');
+      expect(result.structuredContent).toBeUndefined();
+      // Force path: no graceful close, straight to SIGKILL
+      expect(mockBrowser.close).not.toHaveBeenCalled();
+      expect(mockProcess.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+
+    it('web: abort after capture but before commit never commits and removes tmp', async () => {
+      validInputs();
+      const ac = new AbortController();
+      // The cancel lands in the last await before the commit
+      mockStat.mockImplementationOnce(async () => {
+        ac.abort();
+        return { size: 1234 } as Awaited<ReturnType<typeof stat>>;
+      });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(mockPage.screenshot).toHaveBeenCalled();
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('Screenshot cancelled');
+      expect(result.structuredContent).toBeUndefined();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+      expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
+    });
+
+    it('web: emits 4 capture-stage progress notifications with total 5 when a progressToken is set', async () => {
+      validInputs();
+      const { ctx, notify } = makeCtx({ progressToken: 'tok-1' });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(notify).toHaveBeenCalledTimes(4);
+      notify.mock.calls.forEach(([n], i) => {
+        expect(n).toEqual({
+          method: 'notifications/progress',
+          params: { progressToken: 'tok-1', progress: i + 1, total: 5, message: expect.any(String) },
+        });
+      });
+      expect(notify.mock.calls.map(([n]) => n.params.message)).toEqual([
+        'Launching browser',
+        'Navigating',
+        'Waiting for page',
+        'Capturing',
+      ]);
+      // "launching" precedes launch(); "capturing" precedes the screenshot
+      expect(notify.mock.invocationCallOrder[0]).toBeLessThan(mockLaunch.mock.invocationCallOrder[0]);
+      expect(notify.mock.invocationCallOrder[3]).toBeLessThan(mockPage.screenshot.mock.invocationCallOrder[0]);
+    });
+
+    it('web: no notifications without a token', async () => {
+      validInputs();
+      const { ctx, notify } = makeCtx();
+
+      const result = await capturedHandler({ url: 'https://example.com' }, ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(notify).not.toHaveBeenCalled();
     });
   });
 });

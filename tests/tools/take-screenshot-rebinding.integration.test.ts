@@ -16,6 +16,7 @@
  * Everything else runs for real: Puppeteer, isBlockedIp, path validation, fs.
  */
 import { describe, it, expect, beforeAll, afterAll, afterEach, vi } from 'vitest';
+import { makeCtx } from '../helpers/ctx.js';
 import { existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
@@ -89,7 +90,7 @@ afterEach(() => {
 describe('take_screenshot — connected-address check with real Chromium', () => {
   it('refuses the screenshot when Chromium connects to a blocked address', async () => {
     const dest = `${tmp.allowed}/rebind-blocked.png`;
-    const result = await capturedHandler({ url: `${server.url}/simple.html`, outputPath: dest });
+    const result = await capturedHandler({ url: `${server.url}/simple.html`, outputPath: dest }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('URL validation failed');
@@ -101,7 +102,7 @@ describe('take_screenshot — connected-address check with real Chromium', () =>
 
   it('checks every redirect hop, not just the final page', async () => {
     const dest = `${tmp.allowed}/rebind-redirect.png`;
-    const result = await capturedHandler({ url: `${server.url}/redirect-ok`, outputPath: dest });
+    const result = await capturedHandler({ url: `${server.url}/redirect-ok`, outputPath: dest }, makeCtx().ctx);
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('connected to 127.0.0.1');
@@ -113,7 +114,7 @@ describe('take_screenshot — connected-address check with real Chromium', () =>
     // address format Chromium reports parses as a valid IP.
     allowLocal = true;
     const dest = `${tmp.allowed}/rebind-allowed.png`;
-    const result = await capturedHandler({ url: `${server.url}/simple.html`, outputPath: dest });
+    const result = await capturedHandler({ url: `${server.url}/simple.html`, outputPath: dest }, makeCtx().ctx);
 
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('Screenshot saved');

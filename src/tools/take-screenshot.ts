@@ -1,4 +1,4 @@
-import { McpServer } from '@modelcontextprotocol/server';
+import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { stat, unlink } from 'node:fs/promises';
 import puppeteer, { type Browser } from 'puppeteer';
@@ -8,6 +8,7 @@ import { validateUrl, isBlockedIp } from '../validators/url.js';
 import { validateOutputPath } from '../validators/path.js';
 import { okResult, err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
+import { makeProgress } from '../utils/progress.js';
 import type { McpToolResponse } from '../types/index.js';
 import { webOutputSchema } from './output-schemas.js';
 
@@ -18,6 +19,9 @@ import { webOutputSchema } from './output-schemas.js';
 type CaptureOutcome =
   | { kind: 'saved'; finalUrl: string }
   | { kind: 'error'; response: McpToolResponse };
+
+/** Progress stages (D9). Task 6 adds stage 5, preparing image. */
+const PROGRESS_TOTAL = 5;
 
 /** How long a graceful browser.close() may take before the process is killed. */
 const BROWSER_CLOSE_GRACE_MS = 5_000;
@@ -62,7 +66,10 @@ export function registerTakeScreenshot(server: McpServer): void {
       }),
       outputSchema: webOutputSchema,
     },
-    async ({ url, width, height, fullPage, selector, waitForSelector, waitForTimeout, outputPath: custom }) => {
+    async ({ url, width, height, fullPage, selector, waitForSelector, waitForTimeout, outputPath: custom }, ctx: ServerContext) => {
+      // D8: client cancellation. Every abort decision keys off signal.aborted,
+      // never off error identity (an aborted call can reject with anything).
+      const signal = ctx.mcpReq.signal;
       ensureDefaultDirectory(); // Ensure the default directory exists
 
       // Security: Validate URL before making request (SSRF prevention)
@@ -87,6 +94,10 @@ export function registerTakeScreenshot(server: McpServer): void {
       // Try to acquire a permit without waiting. If at capacity, reject immediately
       // rather than queuing (which would still allow memory exhaustion via queued requests).
       // Each browser instance consumes 100-500MB, so we limit to MAX_CONCURRENT_SCREENSHOTS.
+      // D8: a call cancelled before this point never touches the semaphore. The
+      // check, tryAcquire() and the abort listener below run in one synchronous
+      // stretch, so no abort can land unobserved between them.
+      if (signal.aborted) return err('Screenshot cancelled');
       if (!puppeteerSemaphore.tryAcquire()) {
         return err(
           `Concurrent screenshot limit reached (max ${MAX_CONCURRENT_SCREENSHOTS}). ` +
@@ -96,8 +107,24 @@ export function registerTakeScreenshot(server: McpServer): void {
 
       // Declare browser outside try block to ensure cleanup in finally
       let browser: Browser | undefined;
-      let timedOut = false;
+      // Set when the deadline fires or the client cancels: the capture is
+      // abandoned and the browser must be killed, not closed gracefully.
+      let killed = false;
       let deadlineTimer: NodeJS.Timeout | undefined;
+      let stopRace!: (reason: Error) => void;
+      const stopped = new Promise<never>((_, reject) => { stopRace = reject; });
+      // Once the race has lost, stopped's rejection has no other listener
+      stopped.catch(() => { /* handled via the race below */ });
+      const onAbort = (): void => {
+        killed = true;
+        stopRace(new Error('cancelled'));
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      const reportProgress = makeProgress(ctx, PROGRESS_TOTAL);
+      // An abandoned capture may keep running briefly; it must not report progress.
+      const progress = (step: number, message: string): void => {
+        if (!killed) reportProgress(step, message);
+      };
 
       const capture = async (): Promise<CaptureOutcome> => {
         // SEC-001: IP pinning to protect against DNS rebinding attacks
@@ -112,6 +139,7 @@ export function registerTakeScreenshot(server: McpServer): void {
             : urlValidation.resolvedIp;
           browserArgs.push(`--host-resolver-rules=MAP ${urlValidation.hostname} ${pinnedIp}`);
         }
+        progress(1, 'Launching browser');
         const launched = await puppeteer.launch({
           headless: true,
           args: browserArgs,
@@ -123,11 +151,11 @@ export function registerTakeScreenshot(server: McpServer): void {
           ignoreDefaultArgs: ['--disable-popup-blocking'],
         });
         browser = launched;
-        // The deadline may have fired while launch() was pending; finally{} has
-        // already run, so this browser is ours to kill.
-        if (timedOut) {
+        // The deadline or a cancel may have fired while launch() was pending;
+        // finally{} has already run, so this browser is ours to kill.
+        if (killed) {
           await shutdownBrowser(launched, true);
-          throw new Error('deadline exceeded during launch');
+          throw new Error('capture abandoned during launch');
         }
         // SEC-006: Defense in depth — close any popup that slips past the blocker.
         launched.on('targetcreated', (target) => {
@@ -189,7 +217,9 @@ export function registerTakeScreenshot(server: McpServer): void {
           }
         });
 
+        progress(2, 'Navigating');
         await page.goto(url, { waitUntil: 'networkidle0', timeout: 30000 });
+        progress(3, 'Waiting for page');
         if (waitForSelector) await page.waitForSelector(waitForSelector, { timeout: 30000 });
         if (waitForTimeout) await new Promise(r => setTimeout(r, waitForTimeout));
 
@@ -199,6 +229,7 @@ export function registerTakeScreenshot(server: McpServer): void {
 
         ensureDir(dest);
 
+        progress(4, 'Capturing');
         if (selector) {
           const el = await page.$(selector);
           if (!el) { return { kind: 'error', response: err(`Element not found: ${selector}`) }; }
@@ -206,11 +237,11 @@ export function registerTakeScreenshot(server: McpServer): void {
         } else {
           await page.screenshot({ path: tmp, fullPage: fullPage || false });
         }
-        // The deadline fired while the capture was writing; finally{} has already
-        // run its cleanup, so remove the late temp file here.
-        if (timedOut) {
+        // The deadline or a cancel fired while the capture was writing; finally{}
+        // has already run its cleanup, so remove the late temp file here.
+        if (killed) {
           await unlink(tmp).catch(() => { /* not written */ });
-          throw new Error('deadline exceeded during capture');
+          throw new Error('capture abandoned during capture');
         }
         // A navigation may have completed while the capture was in progress.
         // Never commit: finally{} removes the temp file.
@@ -226,13 +257,12 @@ export function registerTakeScreenshot(server: McpServer): void {
         work.catch(() => { /* handled via the race below */ });
         // SEC-005: Overall deadline. Individual Puppeteer calls (notably
         // screenshot()) have no timeout of their own and can hang forever.
-        const deadline = new Promise<never>((_, reject) => {
-          deadlineTimer = setTimeout(() => {
-            timedOut = true;
-            reject(new Error(`timed out after ${SCREENSHOT_DEADLINE_MS}ms`));
-          }, SCREENSHOT_DEADLINE_MS);
-        });
-        const outcome = await Promise.race([work, deadline]);
+        deadlineTimer = setTimeout(() => {
+          killed = true;
+          stopRace(new Error(`timed out after ${SCREENSHOT_DEADLINE_MS}ms`));
+        }, SCREENSHOT_DEADLINE_MS);
+        // D8: an abort rejects the same race as the deadline (see onAbort).
+        const outcome = await Promise.race([work, stopped]);
         // The deadline covers capture only (D8a); it must not fire mid-commit.
         clearTimeout(deadlineTimer);
         if (outcome.kind === 'error') return outcome.response;
@@ -242,6 +272,9 @@ export function registerTakeScreenshot(server: McpServer): void {
         // saved, and no later step may turn that into an error (a retry would leave
         // an orphaned duplicate via auto-rename). The copy is byte-identical.
         const { size } = await stat(tmp);
+        // D8a: a cancel before the commit leaves no final file; finally{} removes
+        // the temp file. (The client never sees this result.)
+        if (signal.aborted) return err('Screenshot cancelled');
         const committed = await commitOutput(tmp, dest);
         const structured = {
           path: committed.path,
@@ -258,14 +291,18 @@ export function registerTakeScreenshot(server: McpServer): void {
           notes: committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : undefined,
         });
       } catch (e) {
+        // After an abort, which promise rejects first is not guaranteed.
+        if (signal.aborted) return err('Screenshot cancelled');
         return err(`Screenshot error: ${e instanceof Error ? e.message : e}`);
       } finally {
         clearTimeout(deadlineTimer);
+        signal.removeEventListener('abort', onAbort);
         // Ensure browser is always closed to prevent resource leaks
         // Close browser BEFORE releasing semaphore to avoid briefly exceeding concurrency limit.
-        // On timeout, skip the graceful close (it would likely hang too) and kill outright.
+        // On timeout or cancel, skip the graceful close (it would likely hang too)
+        // and kill outright.
         if (browser) {
-          await shutdownBrowser(browser, timedOut);
+          await shutdownBrowser(browser, killed);
         }
         // SEC-005: Always release permit to prevent deadlock, even on error
         puppeteerSemaphore.release();
