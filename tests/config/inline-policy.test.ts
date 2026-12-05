@@ -9,6 +9,12 @@ describe('parseInlinePolicy', () => {
     expect(parseInlinePolicy(undefined, warn)).toBe('web');
     expect(warn).not.toHaveBeenCalled();
   });
+  it('treats empty and whitespace-only values as unset (web, no warning)', () => {
+    const warn = vi.fn();
+    expect(parseInlinePolicy('', warn)).toBe('web');
+    expect(parseInlinePolicy('   ', warn)).toBe('web');
+    expect(warn).not.toHaveBeenCalled();
+  });
   it('trims and lowercases', () => {
     const warn = vi.fn();
     expect(parseInlinePolicy(' Web ', warn)).toBe('web');

@@ -182,7 +182,7 @@ Both tools return, in order:
 1. a text block, `Screenshot saved: <path>` (or `System screenshot saved: <path>`), always first;
 2. an image block with a downscaled JPEG copy (long edge 1568 px, about 1 MB at most), when inlining is on for that tool. Very tall full-page captures are cropped to the top region for this copy; the saved file is never altered. If inlining fails the screenshot is still saved and the reason is reported;
 3. optional note text (inlining skipped, cropped, or renamed);
-4. the same data as JSON in `structuredContent`: `path`, `requestedPath` (only if renamed), `mimeType`, `bytes`, `inline`, plus `url`/`finalUrl` for web captures or `mode` for system captures.
+4. a final text block with the JSON serialization of `structuredContent` (for clients that ignore structured output). `structuredContent` is also returned as a separate result field with the same data: `path`, `requestedPath` (only if renamed), `mimeType`, `bytes`, `inline`, plus `url`/`finalUrl` for web captures or `mode` for system captures.
 
 **Existing files are never overwritten.** If `outputPath` (or a timestamped default) already exists, a numeric suffix is added: a second capture to `latest.png` is saved as `latest-1.png`. Always use the returned path.
 

@@ -53,8 +53,11 @@ async function runSharp(
 
   let cropped = false;
   let pipeline = sharp(input);
-  if (h / w > INLINE_MAX_ASPECT) {
-    pipeline = pipeline.extract({ left: 0, top: 0, width: w, height: Math.round(w * INLINE_MAX_ASPECT) });
+  const cropHeight = Math.round(w * INLINE_MAX_ASPECT);
+  // Crop only when the page is taller than both the aspect cap and the edge
+  // limit; otherwise resizing alone keeps the whole page (e.g. a 390x844 phone).
+  if (h > Math.max(cropHeight, INLINE_MAX_EDGE_PX)) {
+    pipeline = pipeline.extract({ left: 0, top: 0, width: w, height: cropHeight });
     cropped = true;
   }
   pipeline = pipeline
@@ -136,7 +139,7 @@ export async function buildInlineImage(
 }
 
 /** Note added when a tall capture's inline copy is only its top region (D3). */
-export const CROPPED_NOTE = 'Inline copy shows the top of the page; the full capture is in the file.';
+export const CROPPED_NOTE = 'Inline copy shows the top of the capture; the full image is in the file.';
 
 /**
  * Turn an inline outcome (or `undefined` when the policy disabled inlining)

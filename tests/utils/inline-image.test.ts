@@ -82,6 +82,20 @@ describe('buildInlineImage', () => {
     expect(r).toMatchObject({ ok: true, cropped: true });
   });
 
+  it('does not crop a phone-sized page (390x844) and keeps its dimensions', async () => {
+    const fake = makeFake({ width: 390, height: 844 });
+    const r = await buildInlineImage('/x.png', deps(fake));
+    expect(fake.calls.some(c => c[0] === 'extract')).toBe(false);
+    expect(r).toMatchObject({ ok: true, width: 390, height: 844, cropped: false });
+  });
+
+  it('crops 800x2000 to height 1200 (2000 > max(1200, 1568))', async () => {
+    const fake = makeFake({ width: 800, height: 2000 });
+    const r = await buildInlineImage('/x.png', deps(fake));
+    expect(fake.calls).toContainEqual(['extract', { left: 0, top: 0, width: 800, height: 1200 }]);
+    expect(r).toMatchObject({ ok: true, cropped: true });
+  });
+
   it('does not crop at aspect exactly 1.5', async () => {
     const fake = makeFake({ width: 1000, height: 1500 });
     const r = await buildInlineImage('/x.png', deps(fake));

@@ -198,7 +198,7 @@ describe('take_screenshot — real Puppeteer', () => {
       included: true, width: inline.width, height: 1568, cropped: true,
     });
     expect(result.content[2]).toEqual({
-      type: 'text', text: 'Inline copy shows the top of the page; the full capture is in the file.',
+      type: 'text', text: 'Inline copy shows the top of the capture; the full image is in the file.',
     });
     expect(JSON.parse(result.content[3].text)).toEqual(result.structuredContent);
   }, 30_000);

@@ -68,12 +68,13 @@ export const SAFE_APP_NAME_PATTERN = /^[a-zA-Z0-9 \-_]+$/;
 export type InlinePolicy = 'web' | 'all' | 'none';
 
 /**
- * Parse the SCREENSHOT_INLINE value. Unset -> 'web'. Case/whitespace are
+ * Parse the SCREENSHOT_INLINE value. Unset, empty or whitespace-only -> 'web'. Case/whitespace are
  * ignored. Any unrecognised value -> 'none', with one warning.
  */
 export function parseInlinePolicy(raw: string | undefined, warn: (m: string) => void): InlinePolicy {
   if (raw === undefined) return 'web';
   const v = raw.trim().toLowerCase();
+  if (v === '') return 'web';
   if (v === 'web' || v === 'all' || v === 'none') return v;
   warn(`Unrecognised SCREENSHOT_INLINE value "${raw}"; expected web, all or none. Inline images disabled.`);
   return 'none';

@@ -14,7 +14,7 @@ export function createServer(): McpServer {
       instructions: SERVER_INSTRUCTIONS,
       cacheHints: {
         'tools/list': { ttlMs: 3_600_000, cacheScope: 'public' },
-        'server/discover': { ttlMs: 3_600_000, cacheScope: 'public' },
+        'server/discover': { ttlMs: 3_600_000, cacheScope: 'private' },
       },
       // Largest real input is 14 elements (10 top-level + 4 in region).
       maxToolInputElements: 64,

@@ -881,7 +881,7 @@ describe('take-screenshot', () => {
       expect(result.content).toEqual([
         { type: 'text', text: 'Screenshot saved: ' + DEST },
         IMAGE,
-        { type: 'text', text: 'Inline copy shows the top of the page; the full capture is in the file.' },
+        { type: 'text', text: 'Inline copy shows the top of the capture; the full image is in the file.' },
         { type: 'text', text: JSON.stringify(result.structuredContent) },
       ]);
     });
