@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest';
 
 // Mock the screenshot-provider module
 vi.mock('../../src/utils/screenshot-provider.js', async (importOriginal) => {
@@ -239,6 +239,8 @@ describe('LinuxProvider', () => {
     });
 
     it('exit 1 with whitespace-only stderr is a no-match', async () => {
+      vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+      onTestFinished(() => { vi.unstubAllEnvs(); });
       mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
       mockExecFile.mockRejectedValueOnce(
         Object.assign(new Error('Command failed'), { code: 1, stdout: '', stderr: ' \n' }),
