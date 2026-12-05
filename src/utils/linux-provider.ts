@@ -25,7 +25,7 @@ export class LinuxProvider implements ScreenshotProvider {
 
   async captureFullscreen(opts: CaptureOptions): Promise<void> {
     const backend = await this.getBackend();
-    this.assertSupportedOptions(opts, backend);
+    this.assertSupportedOptions(opts);
     if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     switch (backend) {
@@ -57,7 +57,7 @@ export class LinuxProvider implements ScreenshotProvider {
 
   async captureWindow(opts: CaptureOptions & WindowTarget): Promise<void> {
     const backend = await this.getBackend();
-    this.assertSupportedOptions(opts, backend);
+    this.assertSupportedOptions(opts);
 
     // grim cannot capture per-window on Wayland — fail fast with the
     // backend-specific error before attempting xdotool resolution, which
@@ -115,7 +115,7 @@ export class LinuxProvider implements ScreenshotProvider {
 
   async captureRegion(opts: CaptureOptions & RegionTarget): Promise<void> {
     const backend = await this.getBackend();
-    this.assertSupportedOptions(opts, backend);
+    this.assertSupportedOptions(opts);
     if (opts.delay && opts.delay > 0) await sleep(opts.delay, opts.signal);
 
     const geometry = `${opts.width}x${opts.height}+${opts.x}+${opts.y}`;
@@ -158,23 +158,15 @@ export class LinuxProvider implements ScreenshotProvider {
   // ── Private helpers ────────────────────────────────────────────────────
 
   /**
-   * grim writes PNG unless told otherwise with -t. (maim, scrot, import and
-   * spectacle choose the format from the output file's extension, which the
-   * system tool sets to match `format`.)
+   * grim writes PNG unless told otherwise with -t. (maim, scrot, import,
+   * gnome-screenshot and spectacle choose the format from the output file's
+   * extension, which the system tool sets to match `format`.)
    */
   private grimTypeArgs(opts: CaptureOptions): string[] {
     return opts.format === 'jpg' ? ['-t', 'jpeg'] : [];
   }
 
-  private assertSupportedOptions(opts: CaptureOptions, backend: LinuxBackend): void {
-    // gnome-screenshot saves PNG whatever the file is called, so a JPEG
-    // request would be PNG bytes reported as image/jpeg.
-    if (backend === 'gnome-screenshot' && opts.format === 'jpg') {
-      throw new Error(
-        'gnome-screenshot only writes PNG. Use format "png" (or a .png outputPath), ' +
-        'or install maim or scrot for JPEG output.'
-      );
-    }
+  private assertSupportedOptions(opts: CaptureOptions): void {
     if (opts.includeCursor) {
       throw new Error(
         'Linux provider does not support includeCursor — none of the supported backends ' +

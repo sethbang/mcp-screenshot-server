@@ -351,8 +351,8 @@ describe('LinuxProvider', () => {
   });
 
   // #6: the system tool passes the effective format and gives the temp file
-  // the matching extension. maim, scrot, import and spectacle pick the format
-  // from that extension; grim needs -t; gnome-screenshot always writes PNG.
+  // the matching extension. maim, scrot, import, gnome-screenshot and
+  // spectacle pick the format from that extension; grim needs -t.
   describe('JPEG output', () => {
     async function use(backend: string) {
       mockCommandExists.mockImplementation(async (cmd) => cmd === backend);
@@ -373,16 +373,7 @@ describe('LinuxProvider', () => {
       expect(mockExecFile).toHaveBeenCalledWith('grim', ['/tmp/t.png'], { signal: undefined });
     });
 
-    it('gnome-screenshot refuses jpg instead of writing PNG bytes', async () => {
-      await use('gnome-screenshot');
-      await expect(provider.captureFullscreen({ outputPath: '/tmp/t.jpg', format: 'jpg' }))
-        .rejects.toThrow(/gnome-screenshot only writes PNG/);
-      await expect(provider.captureWindow({ outputPath: '/tmp/t.jpg', format: 'jpg', windowId: 5 }))
-        .rejects.toThrow(/gnome-screenshot only writes PNG/);
-      expect(mockExecFile).not.toHaveBeenCalledWith('gnome-screenshot', expect.anything(), expect.anything());
-    });
-
-    it.each(['maim', 'scrot', 'import'])('%s takes the format from the .jpg temp path', async (backend) => {
+    it.each(['maim', 'scrot', 'import', 'gnome-screenshot'])('%s takes the format from the .jpg temp path', async (backend) => {
       await use(backend);
       await provider.captureFullscreen({ outputPath: '/tmp/t.jpg', format: 'jpg' });
       const call = mockExecFile.mock.calls.find(([cmd]) => cmd === backend);
