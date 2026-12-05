@@ -7,15 +7,37 @@
     "url": "https://github.com/sethbang/mcp-screenshot-server",
     "source": "github"
   },
-  "version": "1.5.0",
+  "version": "1.6.0",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "universal-screenshot-mcp",
-      "version": "1.5.0",
+      "runtimeHint": "npx",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "version": "1.6.0",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "ALLOW_LOCAL",
+          "description": "Set to 'true' to allow screenshots of localhost and loopback addresses (127.x.x.x, ::1). Off by default.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "SCREENSHOT_OUTPUT_DIR",
+          "description": "Default screenshot output directory, relative to the home directory. Defaults to Documents/screenshots.",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "SCREENSHOT_INLINE",
+          "description": "Which captures return the image inline to the model: 'web' (default), 'all' (also system screenshots, which sends desktop contents to the model provider), or 'none'.",
+          "isRequired": false,
+          "format": "string"
+        }
+      ]
     }
   ]
 }
