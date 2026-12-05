@@ -38,7 +38,7 @@ jobs:
         run: |
           # Idempotent, so the job can be re-run if a later step fails
           VERSION=${GITHUB_REF#refs/tags/v}
-          if npm view "universal-screenshot-mcp@$VERSION" version >/dev/null 2>&1; then
+          if npm view "universal-screenshot-mcp@$VERSION" version --prefer-online >/dev/null 2>&1; then
             echo "universal-screenshot-mcp@$VERSION is already on npm; skipping publish"
           else
             npm publish --access public --provenance

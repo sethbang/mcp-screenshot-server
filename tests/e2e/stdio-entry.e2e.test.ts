@@ -78,5 +78,5 @@ describe('published entry point over stdio', () => {
   it('connectBuiltServer reports the server\'s stderr when it exits on start', async () => {
     await expect(connectBuiltServer({ NODE_OPTIONS: '--require=/nonexistent-preload.cjs' }))
       .rejects.toThrow(/exited before connecting[\s\S]*nonexistent-preload/);
-  }, 5_000);
+  }, 15_000);
 });

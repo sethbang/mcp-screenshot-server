@@ -93,7 +93,10 @@ export async function connectBuiltServer(env: Record<string, string | undefined>
       );
     }
     await client.close().catch(() => {});
-    throw err;
+    const tail = stderrTail.trim();
+    if (!tail) throw err;
+    const message = err instanceof Error ? err.message : String(err);
+    throw new Error(`${message}\nserver stderr:\n${tail}`, { cause: err });
   }
   return client;
 }
