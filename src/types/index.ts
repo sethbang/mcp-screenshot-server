@@ -20,13 +20,7 @@ export type TextBlock = { type: 'text'; text: string };
 export type ImageBlock = { type: 'image'; data: string; mimeType: string };
 
 /** Whether an inline image copy was included in a result, and why not (D5) */
-export type InlineInfo = {
-  included: boolean;
-  reason?: string;
-  width?: number;
-  height?: number;
-  cropped?: boolean;
-};
+export type { InlineInfo } from '../tools/output-schemas.js';
 
 /** Standard MCP tool response */
 export interface McpToolResponse {

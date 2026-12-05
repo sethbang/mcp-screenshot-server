@@ -6,12 +6,13 @@ import { puppeteerSemaphore, defaultOutDir, ensureDefaultDirectory } from '../co
 import { ALLOWED_OUTPUT_DIRS, MAX_CONCURRENT_SCREENSHOTS, ALLOW_LOCAL, SCREENSHOT_DEADLINE_MS, INLINE_POLICY } from '../config/index.js';
 import { validateUrl, isBlockedIp } from '../validators/url.js';
 import { validateOutputPath } from '../validators/path.js';
-import { okResult, err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
+import { err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
 import { makeProgress } from '../utils/progress.js';
-import { buildInlineImage, inlineEnabledFor, inlineResultParts } from '../utils/inline-image.js';
+import { buildInlineImage, inlineEnabledFor } from '../utils/inline-image.js';
+import { savedResult } from '../utils/saved-result.js';
 import type { McpToolResponse } from '../types/index.js';
-import { webOutputSchema } from './output-schemas.js';
+import { webOutputSchema, type WebOutput } from './output-schemas.js';
 
 /**
  * Result of the capture phase. Only `saved` is ever committed to the final path;
@@ -362,24 +363,15 @@ export function registerTakeScreenshot(server: McpServer): void {
         if (!signal.aborted) reportProgress(5, 'Preparing image');
         inlineOutcome = await buildInlineImage(saved.path, { signal });
       }
-      const { inline, image, notes } = inlineResultParts(inlineOutcome);
-      const structured = {
+      return savedResult<WebOutput>({
+        label: 'Screenshot saved',
         path: saved.path,
-        ...(saved.renamed ? { requestedPath: dest } : {}),
+        requestedPath: dest,
+        renamed: saved.renamed,
         mimeType: webMimeType(saved.path),
         bytes: saved.size,
-        inline,
-        url,
-        finalUrl: saved.finalUrl,
-      };
-      return okResult({
-        text: `Screenshot saved: ${saved.path}`,
-        structured,
-        image,
-        notes: [
-          ...(saved.renamed ? [`Requested path existed; saved as ${saved.path}`] : []),
-          ...notes,
-        ],
+        inlineOutcome,
+        extra: { url, finalUrl: saved.finalUrl },
       });
     }
   );
