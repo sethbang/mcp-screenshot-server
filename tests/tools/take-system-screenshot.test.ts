@@ -161,7 +161,7 @@ describe('take-system-screenshot', () => {
     expect(mockCommitOutput).toHaveBeenCalledWith(TMP, DEST);
     expect(result.content[0].text).toBe(`System screenshot saved: ${DEST}`);
     expect(result.isError).toBeUndefined();
-    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
+    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: false });
   });
 
   it('system: returns renamed path when target exists', async () => {
@@ -183,7 +183,7 @@ describe('take-system-screenshot', () => {
 
     expect(result.isError).toBe(true);
     expect(mockCommitOutput).not.toHaveBeenCalled();
-    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
+    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: false });
   });
 
   it('reports a commit failure as a system screenshot error', async () => {
@@ -195,7 +195,7 @@ describe('take-system-screenshot', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toBe('System screenshot error: EACCES: permission denied');
-    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
+    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: false });
   });
 
   it('passes format, delay, display, and includeCursor to provider', async () => {
@@ -429,7 +429,7 @@ describe('take-system-screenshot', () => {
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toBeUndefined();
       expect(mockCommitOutput).not.toHaveBeenCalled();
-      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: false });
     });
 
     it('once the commit succeeds, no filesystem call follows that could turn it into an error', async () => {
@@ -523,7 +523,7 @@ describe('take-system-screenshot', () => {
       expect(result.content[0].text).toBe('System screenshot cancelled');
       expect(result.structuredContent).toBeUndefined();
       expect(mockCommitOutput).not.toHaveBeenCalled();
-      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: true });
     });
 
     it('system: abort after capture but before commit never commits and removes tmp', async () => {
@@ -540,7 +540,7 @@ describe('take-system-screenshot', () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toBe('System screenshot cancelled');
       expect(mockCommitOutput).not.toHaveBeenCalled();
-      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: true });
     });
   });
   describe('temp cleanup flag', () => {
