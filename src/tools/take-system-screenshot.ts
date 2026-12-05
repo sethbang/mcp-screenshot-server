@@ -1,14 +1,14 @@
 import { McpServer, type ServerContext } from '@modelcontextprotocol/server';
 import { z } from 'zod';
 import { existsSync } from 'fs';
-import { stat, unlink } from 'node:fs/promises';
+import { stat } from 'node:fs/promises';
 import { defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
 import { ALLOWED_OUTPUT_DIRS, INLINE_POLICY } from '../config/index.js';
 import { validateOutputPath } from '../validators/path.js';
 import { extname } from 'node:path';
 import { err, timestamp, ensureDir } from '../utils/helpers.js';
 import { getScreenshotProvider } from '../utils/screenshot-provider.js';
-import { tempPathFor, commitOutput } from '../utils/output-file.js';
+import { tempPathFor, commitOutput, discardTemp } from '../utils/output-file.js';
 import { buildInlineImage, inlineEnabledFor } from '../utils/inline-image.js';
 import { savedResult } from '../utils/saved-result.js';
 import { systemOutputSchema } from './output-schemas.js';
@@ -170,7 +170,7 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
           `System screenshot error: ${e instanceof Error ? e.message : e}`
         );
       } finally {
-        if (tmp) await unlink(tmp).catch(() => { /* already gone */ });
+        if (tmp) await discardTemp(tmp, { aborted: signal.aborted });
       }
     }
   );

@@ -83,3 +83,25 @@ export async function commitOutput(
     await fs.unlink(tmp).catch(() => { /* already gone */ });
   }
 }
+
+/**
+ * How long after a cancelled capture the temp file is removed a second time.
+ * A killed native tool, or one still finishing its write, can create the file
+ * just after the first unlink.
+ */
+export const TEMP_DELAYED_UNLINK_MS = 3_000;
+
+/**
+ * Remove a capture's temp file; never throws. When `aborted`, remove it once
+ * more after `delayMs` on an unref'd timer, so a writer that was still
+ * finishing cannot leave an orphan (and the timer never holds the process open).
+ */
+export async function discardTemp(
+  tmp: string,
+  { aborted, unlink = fsPromises.unlink, delayMs = TEMP_DELAYED_UNLINK_MS }:
+    { aborted: boolean; unlink?: (p: string) => Promise<void>; delayMs?: number },
+): Promise<void> {
+  const attempt = (): Promise<void> => unlink(tmp).catch(() => { /* already gone */ });
+  await attempt();
+  if (aborted) setTimeout(() => { void attempt(); }, delayMs).unref();
+}

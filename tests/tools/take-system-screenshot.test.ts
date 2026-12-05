@@ -46,7 +46,6 @@ vi.mock('fs', () => ({
 }));
 
 vi.mock('node:fs/promises', () => ({
-  unlink: vi.fn(),
   stat: vi.fn(),
 }));
 
@@ -55,6 +54,7 @@ vi.mock('../../src/utils/output-file.js', () => ({
   tempPathFor: (p: string, o: { ext?: string } = {}) =>
     p.replace(/[^/]+?(\.[A-Za-z]+)?$/, (_m, e?: string) => '_shot-tmp' + (o.ext ?? e ?? '')),
   commitOutput: vi.fn(),
+  discardTemp: vi.fn(),
 }));
 
 const DEST = '/home/user/Desktop/Screenshots/screenshot.png';
@@ -78,14 +78,14 @@ vi.mock('../../src/utils/screenshot-provider.js', () => ({
 }));
 
 import { validateOutputPath } from '../../src/validators/path.js';
-import { commitOutput } from '../../src/utils/output-file.js';
-import { unlink, stat } from 'node:fs/promises';
+import { commitOutput, discardTemp } from '../../src/utils/output-file.js';
+import { stat } from 'node:fs/promises';
 import { systemOutputSchema } from '../../src/tools/output-schemas.js';
 import { existsSync } from 'fs';
 
 const mockValidateOutputPath = vi.mocked(validateOutputPath);
 const mockCommitOutput = vi.mocked(commitOutput);
-const mockUnlink = vi.mocked(unlink);
+const mockDiscardTemp = vi.mocked(discardTemp);
 const mockStat = vi.mocked(stat);
 const mockExistsSync = vi.mocked(existsSync);
 
@@ -115,7 +115,7 @@ describe('take-system-screenshot', () => {
     // clearAllMocks keeps once-queues; reset so a test that queues a value it
     // never consumes cannot leak into whichever test runs next.
     for (const m of [
-      mockValidateOutputPath, mockExistsSync, mockStat, mockUnlink, mockCommitOutput,
+      mockValidateOutputPath, mockExistsSync, mockStat, mockDiscardTemp, mockCommitOutput,
       mockBuildInlineImage,
       mockProvider.isAvailable, mockProvider.captureFullscreen,
       mockProvider.captureWindow, mockProvider.captureRegion,
@@ -125,7 +125,7 @@ describe('take-system-screenshot', () => {
     mockProvider.captureWindow.mockResolvedValue(undefined);
     mockProvider.captureRegion.mockResolvedValue(undefined);
     mockProvider.isAvailable.mockResolvedValue(true);
-    mockUnlink.mockResolvedValue(undefined);
+    mockDiscardTemp.mockResolvedValue(undefined);
     mockStat.mockResolvedValue({ size: 777 } as Awaited<ReturnType<typeof stat>>);
     mockCommitOutput.mockImplementation(async (_tmp, finalPath) => ({ path: finalPath, renamed: false }));
   });
@@ -161,7 +161,7 @@ describe('take-system-screenshot', () => {
     expect(mockCommitOutput).toHaveBeenCalledWith(TMP, DEST);
     expect(result.content[0].text).toBe(`System screenshot saved: ${DEST}`);
     expect(result.isError).toBeUndefined();
-    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
   });
 
   it('system: returns renamed path when target exists', async () => {
@@ -183,7 +183,7 @@ describe('take-system-screenshot', () => {
 
     expect(result.isError).toBe(true);
     expect(mockCommitOutput).not.toHaveBeenCalled();
-    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
   });
 
   it('reports a commit failure as a system screenshot error', async () => {
@@ -195,7 +195,7 @@ describe('take-system-screenshot', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toBe('System screenshot error: EACCES: permission denied');
-    expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
   });
 
   it('passes format, delay, display, and includeCursor to provider', async () => {
@@ -429,7 +429,7 @@ describe('take-system-screenshot', () => {
       expect(result.isError).toBe(true);
       expect(result.structuredContent).toBeUndefined();
       expect(mockCommitOutput).not.toHaveBeenCalled();
-      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
     });
 
     it('once the commit succeeds, no filesystem call follows that could turn it into an error', async () => {
@@ -523,7 +523,7 @@ describe('take-system-screenshot', () => {
       expect(result.content[0].text).toBe('System screenshot cancelled');
       expect(result.structuredContent).toBeUndefined();
       expect(mockCommitOutput).not.toHaveBeenCalled();
-      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
     });
 
     it('system: abort after capture but before commit never commits and removes tmp', async () => {
@@ -540,9 +540,34 @@ describe('take-system-screenshot', () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toBe('System screenshot cancelled');
       expect(mockCommitOutput).not.toHaveBeenCalled();
-      expect(mockUnlink).toHaveBeenCalledWith(TMP);
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, expect.anything());
     });
   });
+  describe('temp cleanup flag', () => {
+    it('finally passes aborted: true to discardTemp after a cancel', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      const ac = new AbortController();
+      mockStat.mockImplementationOnce(async () => {
+        ac.abort();
+        return { size: 777 } as Awaited<ReturnType<typeof stat>>;
+      });
+
+      await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: true });
+    });
+
+    it('finally passes aborted: false on success', async () => {
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(mockDiscardTemp).toHaveBeenCalledWith(TMP, { aborted: false });
+    });
+  });
+
   // D8a / #3: once the commit succeeds the file is saved; a cancel that lands
   // after that point must not turn the call into an error or delete it.
   describe('cancel after commit', () => {
@@ -560,7 +585,7 @@ describe('take-system-screenshot', () => {
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent.path).toBe(DEST);
       expect(result.content[0].text).toBe('System screenshot saved: ' + DEST);
-      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+      expect(mockDiscardTemp).not.toHaveBeenCalledWith(DEST, expect.anything());
     });
 
     it('system, policy all: a cancel during inlining keeps the file, success with inline.reason cancelled', async () => {
@@ -578,7 +603,7 @@ describe('take-system-screenshot', () => {
       expect(result.isError).toBeUndefined();
       expect(result.structuredContent.path).toBe(DEST);
       expect(result.structuredContent.inline).toEqual({ included: false, reason: 'cancelled' });
-      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+      expect(mockDiscardTemp).not.toHaveBeenCalledWith(DEST, expect.anything());
     });
   });
 
@@ -660,7 +685,7 @@ describe('take-system-screenshot', () => {
         { type: 'text', text: 'Image not inlined: busy.' },
         { type: 'text', text: JSON.stringify(result.structuredContent) },
       ]);
-      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+      expect(mockDiscardTemp).not.toHaveBeenCalledWith(DEST, expect.anything());
     });
 
     it('system: err results never inline', async () => {
