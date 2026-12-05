@@ -31,6 +31,26 @@ vi.mock('../../src/config/index.js', async (importActual) => ({
   get ALLOWED_OUTPUT_DIRS() { return [dir]; },
 }));
 
+// Pass-through wrapper over the real execFile. When a test sets currentAbort,
+// the first PowerShell capture spawn (-EncodedCommand) records itself and aborts
+// 300 ms later, so a cancel provably lands while the capture child is running.
+let currentAbort: AbortController | undefined;
+let captureSpawned = false;
+vi.mock('child_process', async (importActual) => {
+  const actual = await importActual<typeof import('child_process')>();
+  const execFile = ((...a: Parameters<typeof actual.execFile>) => {
+    const args = a[1];
+    if (currentAbort && Array.isArray(args) && args.includes('-EncodedCommand')) {
+      captureSpawned = true;
+      const ac = currentAbort;
+      currentAbort = undefined;
+      setTimeout(() => ac.abort(), 300);
+    }
+    return actual.execFile(...a);
+  }) as typeof actual.execFile;
+  return { ...actual, execFile };
+});
+
 // Capture the handler via McpServer mock
 let capturedHandler: Function;
 
@@ -120,8 +140,11 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
   it('a cancel while PowerShell is running leaves no final file and no temp file', async () => {
     const dest = join(dir, 'cancel-running.png');
     const ac = new AbortController();
-    setTimeout(() => ac.abort(), 150);
+    captureSpawned = false;
+    currentAbort = ac;
     const result = await capturedHandler({ mode: 'fullscreen', outputPath: dest }, makeCtx({ signal: ac.signal }).ctx);
+    currentAbort = undefined;
+    expect(captureSpawned).toBe(true);
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toBe('System screenshot cancelled');
     expect(existsSync(dest)).toBe(false);
