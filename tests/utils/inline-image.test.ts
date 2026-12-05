@@ -178,4 +178,21 @@ describe('buildInlineImage', () => {
     expect(r).toEqual({ ok: false, reason: 'cancelled' });
     expect(sem.available).toBe(1);
   });
+
+  it('abort while loadSharp is pending -> cancelled, no permit taken', async () => {
+    const fake = makeFake();
+    const sem = new Semaphore(1);
+    const ac = new AbortController();
+    const r = await buildInlineImage('/x.png', deps(fake, {
+      semaphore: sem,
+      signal: ac.signal,
+      loadSharp: async () => {
+        ac.abort();
+        return fake.sharpFn as never;
+      },
+    }));
+    expect(r).toEqual({ ok: false, reason: 'cancelled' });
+    expect(sem.available).toBe(1);
+    expect(fake.sharpFn).not.toHaveBeenCalled();
+  });
 });

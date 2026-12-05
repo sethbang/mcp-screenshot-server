@@ -99,6 +99,9 @@ export async function buildInlineImage(
     return { ok: false, reason: 'image library unavailable' };
   }
 
+  // An abort during the loadSharp await would otherwise be lost (no replay to late listeners).
+  if (signal?.aborted) return { ok: false, reason: 'cancelled' };
+
   if (!deps.semaphore.tryAcquire()) return { ok: false, reason: 'busy' };
 
   // The permit is released when the work settles, NOT when the race is lost
@@ -115,6 +118,10 @@ export async function buildInlineImage(
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;
   const guard = new Promise<Work>(resolve => {
+    if (signal?.aborted) {
+      resolve({ ok: false, reason: 'cancelled' });
+      return;
+    }
     timer = setTimeout(() => resolve({ ok: false, reason: 'timed out' }), deps.timeoutMs);
     if (signal) {
       onAbort = () => resolve({ ok: false, reason: 'cancelled' });
