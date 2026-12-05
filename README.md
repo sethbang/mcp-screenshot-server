@@ -16,7 +16,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) server that 
 
 ## Requirements
 
-- **Node.js** >= 18.0.0
+- **Node.js** `^22.13.0 || >=24`
 - **Chromium** is downloaded automatically by Puppeteer on first run
 
 ### Platform-Specific Requirements for `take_system_screenshot`
@@ -139,7 +139,7 @@ Captures a web page (or a specific element) via a headless Puppeteer browser.
 | `selector`        | string  | —        | CSS selector to capture a specific element        |
 | `waitForSelector` | string  | —        | Wait for this selector before capturing          |
 | `waitForTimeout`  | number  | —        | Delay in milliseconds (0–30000)                  |
-| `outputPath`      | string  | —        | Output file path (default: `~/Documents/screenshots`) |
+| `outputPath`      | string  | —        | Output file path: absolute, or relative to the default output directory (`~/Documents/screenshots` or `SCREENSHOT_OUTPUT_DIR`). Must be a file, not a directory |
 
 **Example prompt:**
 > Take a screenshot of https://example.com at 1920x1080
@@ -156,9 +156,9 @@ Captures the desktop, a specific application window, or a screen region using na
 | `region`        | object  | —        | `{ x, y, width, height }` for region mode                |
 | `display`       | number  | —        | Display number for multi-monitor setups                  |
 | `includeCursor` | boolean | —        | Include the mouse cursor in the capture                  |
-| `format`        | enum    | —        | `png` (default) or `jpg`                                 |
+| `format`        | enum    | —        | `png` or `jpg`. Defaults to the `outputPath` extension (`.png`, `.jpg`, `.jpeg`), else `png`. A `format` that conflicts with the extension is rejected |
 | `delay`         | number  | —        | Capture delay in seconds (0–10)                          |
-| `outputPath`    | string  | —        | Output file path (default: `~/Documents/screenshots`)    |
+| `outputPath`    | string  | —        | Output file path: absolute, or relative to the default output directory (`~/Documents/screenshots` or `SCREENSHOT_OUTPUT_DIR`). Must be a file, not a directory |
 
 #### Cross-Platform Feature Support
 
@@ -180,13 +180,13 @@ Captures the desktop, a specific application window, or a screen region using na
 Both tools return, in order:
 
 1. a text block, `Screenshot saved: <path>` (or `System screenshot saved: <path>`), always first;
-2. an image block with a downscaled JPEG copy (long edge 1568 px, about 1 MB at most), when inlining is on for that tool. Very tall full-page captures are cropped to the top region for this copy; the saved file is never altered. If inlining fails the screenshot is still saved and the reason is reported;
+2. an image block with a downscaled JPEG copy (long edge 1568 px, about 1 MB at most), when inlining is on for that tool. Any capture taller than max(1.5 × its width, 1568 px) is cropped to its top region for this copy only (`inline.cropped: true`); the saved file is never altered. If inlining fails the screenshot is still saved and the reason is reported;
 3. optional note text (inlining skipped, cropped, or renamed);
 4. a final text block with the JSON serialization of `structuredContent` (for clients that ignore structured output). `structuredContent` is also returned as a separate result field with the same data: `path`, `requestedPath` (only if renamed), `mimeType`, `bytes`, `inline`, plus `url`/`finalUrl` for web captures or `mode` for system captures.
 
 **Existing files are never overwritten.** If `outputPath` (or a timestamped default) already exists, a numeric suffix is added: a second capture to `latest.png` is saved as `latest-1.png`. Always use the returned path.
 
-A client cancel stops the capture immediately, and `take_screenshot` reports progress when the client asks for it.
+A client cancel stops the capture as soon as it can; a pending browser launch is allowed to finish first, and on macOS a window-by-name lookup runs to completion before the cancel takes effect. `take_screenshot` reports progress when the client asks for it.
 
 ## Configuration
 
@@ -196,7 +196,11 @@ A client cancel stops the capture immediately, and `take_screenshot` reports pro
 |----------|---------|-------------|
 | `SCREENSHOT_OUTPUT_DIR` | `Documents/screenshots` | Default output directory relative to `~` |
 | `ALLOW_LOCAL` | `false` | Set to `true` to allow screenshotting `localhost`/`127.x.x.x`/`[::1]` (useful for local dev servers) |
-| `SCREENSHOT_INLINE` | `web` | Which captures are also returned to the model as an inline image: `web` (`take_screenshot` only), `all` (also `take_system_screenshot`), or `none`. **`all` sends the contents of your desktop to the model provider.** Environment only; the model cannot change it |
+| `SCREENSHOT_INLINE` | `web` | Which captures are also returned to the model as an inline image: `web` (`take_screenshot` only), `all` (also `take_system_screenshot`), or `none`. **`all` sends the contents of your desktop to the model provider.** Environment only; the model cannot change it. Empty means the default; an unrecognised value acts as `none` and logs one warning |
+
+Web captures are now sent to the model inline by default; set `SCREENSHOT_INLINE=none` to keep the 1.5 behaviour (path only).
+
+Page subresources such as images are not SSRF-checked, so with default inlining a hostile page's LAN images can reach the model; on sensitive networks, set `SCREENSHOT_INLINE=none` (see [`docs/SECURITY.md`](docs/SECURITY.md#inline-images)).
 
 ### Output Directories
 
@@ -208,7 +212,7 @@ Screenshots are saved to `~/Documents/screenshots` by default (configurable via 
 | `~/Desktop/Screenshots`| Original default location |
 | `~/Downloads`          | User downloads folder    |
 | `~/Documents`          | User documents folder    |
-| `/tmp`                 | System temp directory    |
+| `os.tmpdir()`          | System temp directory (on macOS this is the per-user `$TMPDIR`, not `/tmp`) |
 
 ## Security
 
@@ -218,11 +222,11 @@ This server implements multiple layers of security hardening:
 |---------|-----------------------|---------------------------------------------------------------------------------------------|
 | SEC-001 | SSRF / DNS rebinding  | URLs validated against blocked IP ranges; DNS resolved pre-request with IP pinning via `--host-resolver-rules`; navigation redirects re-validated |
 | SEC-003 | Command injection     | All subprocesses use `execFile` (no shell); app names validated against `SAFE_APP_NAME_PATTERN` |
-| SEC-004 | Path traversal        | Output paths validated with `fs.realpath()` symlink resolution; restricted to allowed directories |
-| SEC-005 | Denial of service     | Concurrent Puppeteer instances limited to 3 via semaphore; 120 s hard deadline per call, after which the browser is killed and the slot freed |
+| SEC-004 | Path traversal        | Output paths validated with `fs.realpath()` symlink resolution; restricted to allowed directories; directories rejected; existing files never overwritten |
+| SEC-005 | Denial of service     | Concurrent Puppeteer instances limited to 3 via semaphore; 120 s hard deadline per call, after which the browser is killed and the slot freed; inline image work limited to 2 concurrent jobs with a 10 s timeout |
 | SEC-006 | Popup SSRF bypass     | Chromium's popup blocker kept on (Puppeteer disables it by default); any popup that still opens is closed |
 
-For full details, see [`docs/security.md`](docs/security.md).
+For full details, see [`docs/SECURITY.md`](docs/SECURITY.md).
 
 ## Development
 
@@ -234,7 +238,7 @@ For full details, see [`docs/security.md`](docs/security.md).
 | `npm run watch`      | Recompile on file changes              |
 | `npm test`           | Unit tests (fast, fully mocked)        |
 | `npm run test:integration` | Integration tests (real DNS/filesystem) |
-| `npm run test:e2e`   | E2E tests (real Puppeteer/native tools)|
+| `npm run test:e2e`   | E2E tests (real Puppeteer/native tools; run `npm run build` first) |
 | `npm run test:all`   | All test tiers together                |
 | `npm run test:linux` | Linux e2e via Docker (requires Docker) |
 | `npm run test:watch` | Run tests in watch mode                |
@@ -247,23 +251,30 @@ For full details, see [`docs/security.md`](docs/security.md).
 
 ```
 src/
-├── index.ts                 # Entry point — stdio transport
-├── server.ts                # MCP server factory
+├── index.ts                 # Entry point: --doctor, or serveStdio()
+├── server.ts                # MCP server factory (instructions, cache hints)
 ├── config/
-│   ├── index.ts             # Static constants (limits, allowed dirs)
-│   └── runtime.ts           # Singleton semaphore, default directory
+│   ├── index.ts             # Static constants (limits, allowed dirs, SCREENSHOT_INLINE)
+│   ├── instructions.ts      # Server instructions sent to clients
+│   └── runtime.ts           # Semaphore singletons, default directory
 ├── tools/
 │   ├── take-screenshot.ts   # Web page capture tool
-│   └── take-system-screenshot.ts  # macOS system capture tool
+│   ├── take-system-screenshot.ts  # Cross-platform system capture tool
+│   └── output-schemas.ts    # outputSchema / structuredContent shapes
 ├── types/
 │   └── index.ts             # Shared TypeScript interfaces
 ├── utils/
-│   ├── helpers.ts           # Response builders, file utilities
+│   ├── helpers.ts           # Result builders, MIME types, file utilities
+│   ├── output-file.ts       # Temp file + exclusive commit (no overwrite)
+│   ├── inline-image.ts      # Downscaled inline JPEG via sharp
+│   ├── progress.ts          # Progress notifications
 │   ├── screenshot-provider.ts # Cross-platform provider interface + factory
 │   ├── macos-provider.ts    # macOS: screencapture wrapper
 │   ├── linux-provider.ts    # Linux: maim/scrot/gnome-screenshot/etc.
 │   ├── windows-provider.ts  # Windows: PowerShell + .NET System.Drawing
 │   ├── macos.ts             # Window ID lookup via CoreGraphics
+│   ├── doctor.ts            # --doctor host probe
+│   ├── linux-deps.ts        # Distro-specific install hints
 │   └── semaphore.ts         # Async concurrency limiter
 └── validators/
     ├── path.ts              # Output path validation (SEC-004)
@@ -276,7 +287,7 @@ Tests use [Vitest](https://vitest.dev/) in three tiers:
 
 - **Unit** (`npm test`) — Full dependency injection, no real I/O. Fast feedback loop.
 - **Integration** (`npm run test:integration`) — Real DNS resolution, real filesystem with temp directories, real Puppeteer against a local HTTP server.
-- **E2E** (`npm run test:e2e`) — Real native screenshot tools. macOS tests run natively; Linux tests run in Docker via `npm run test:linux`; Windows tests run on the `windows-latest` CI runner.
+- **E2E** (`npm run test:e2e`) — Real native screenshot tools and the built server, so run `npm run build` first. macOS tests run natively; Linux tests run in Docker via `npm run test:linux`; Windows tests run on the `windows-latest` CI runner.
 
 ```bash
 npm test                 # Unit tests (~300ms)

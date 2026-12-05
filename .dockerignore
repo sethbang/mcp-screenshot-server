@@ -2,3 +2,16 @@ node_modules
 build
 coverage
 .git
+
+# Local-only files (secrets, notes, editor and agent state). Dockerfile.linux-test
+# needs only package*.json, tsconfig*, vitest*.ts, src/, tests/ and scripts/.
+.mcpregistry_*
+.env*
+.claude
+.superpowers
+plans
+Screenshots
+docs/index.html
+test.html
+_mcp
+**/.DS_Store

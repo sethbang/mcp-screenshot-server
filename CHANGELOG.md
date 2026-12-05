@@ -11,24 +11,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **Inline images.** `take_screenshot` now returns the captured image to the model as an image block, as well as saving it. The inline copy is a downscaled JPEG (long edge 1568 px, at most about 1 MB of base64); the saved file is untouched. Very tall full-page captures are cropped to the top region for the inline copy only. If inlining fails, the screenshot is still saved and returned as a path.
-- **`SCREENSHOT_INLINE` environment variable**: `web` (default), `all` or `none`. It is environment-only, never a tool parameter. **`all` also inlines `take_system_screenshot`, which sends the contents of your desktop to the model provider.** The default keeps system captures path-only.
-- **Structured output.** Both tools declare an `outputSchema` and return `structuredContent` (`path`, `requestedPath`, `mimeType`, `bytes`, `inline`, plus `url`/`finalUrl` or `mode`). The same data is also serialized as JSON in a final text block. The first text block (`Screenshot saved: <path>`) is unchanged and still comes first.
-- **Cancellation and progress.** A client cancel now kills Chromium (or the native capture process) and frees the concurrency slot immediately. `take_screenshot` sends progress notifications when the client supplies a progress token.
+- **Inline images.** `take_screenshot` now returns the captured image to the model as an image block, as well as saving it. The inline copy is a downscaled JPEG (long edge 1568 px, at most about 1 MB of base64); the saved file is untouched. Any capture taller than max(1.5 × its width, 1568 px) is cropped to its top region for the inline copy only (`inline.cropped: true`). If inlining fails, the screenshot is still saved and returned as a path.
+- **`SCREENSHOT_INLINE` environment variable**: `web` (default), `all` or `none`. It is environment-only, never a tool parameter. An empty value means the default; an unrecognised value acts as `none` and logs one warning. **`all` also inlines `take_system_screenshot`, which sends the contents of your desktop to the model provider.** The default keeps system captures path-only.
+- **Structured output.** Both tools declare an `outputSchema` and return `structuredContent` (`path`, `requestedPath`, `mimeType`, `bytes`, `inline`, plus `url`/`finalUrl` or `mode`). `mimeType` reports the format actually written. The same data is also serialized as JSON in a final text block. The first text block (`Screenshot saved: <path>`) is unchanged and still comes first.
+- **Cancellation and progress.** A client cancel now kills Chromium (or the native capture process) and frees the concurrency slot as soon as it can. A pending browser launch is allowed to finish first, and on macOS a window-by-name lookup runs to completion before the cancel takes effect. `take_screenshot` sends progress notifications when the client supplies a progress token.
 - Tool `title` and accurate `annotations`, server `instructions`, `cacheHints` on `tools/list` and `server/discover`, and a `maxToolInputElements` cap.
 - `npm run typecheck`, which type-checks `src/` and `tests/`.
 - `server.json`: `runtimeHint`, `registryBaseUrl` and `environmentVariables` (`ALLOW_LOCAL`, `SCREENSHOT_OUTPUT_DIR`, `SCREENSHOT_INLINE`).
 
 ### Changed
 
+- **Behaviour change: web captures are now sent to the model inline by default.** By default, `take_screenshot` results carry a downscaled image, which the client passes to the model provider, including pages served through `ALLOW_LOCAL`. Set `SCREENSHOT_INLINE=none` to keep the 1.5 behaviour (path only). Images and other subresources a page loads are not SSRF-checked, so a hostile page can render LAN content into an inlined capture; `docs/SECURITY.md` recommends `none` on sensitive networks.
 - **Behaviour change: existing files are never overwritten.** Captures are written to a temporary file and then committed exclusively. If the requested path already exists, a numeric suffix is added. A caller that reuses a fixed name such as `latest.png` now gets `latest-1.png`, `latest-2.png` and so on, and the old `latest.png` stays as it was. Use the returned path (`structuredContent.path`; `requestedPath` is set when a rename happened). This is what makes `destructiveHint: false` accurate.
-- A blocked page (SSRF checks) now never produces a final file; the temp capture is discarded.
-
-### Dependencies
-
+- A blocked page (SSRF checks) now never produces a final file; the temp capture is discarded. A navigation started by page script to a blocked address now fails the call instead of saving Chrome's error page.
+- An `outputPath` that is an existing directory, including an allowed root, is rejected with a clear error.
+- `take_system_screenshot` saves in `format` if given, else in the format of a `.png`/`.jpg`/`.jpeg` extension, else PNG. A `format` that conflicts with the `outputPath` extension is rejected.
+- `take_screenshot` saves an unrecognised `outputPath` extension as PNG and reports it as `image/png`.
+- The `outputPath` description now says it is an absolute path or relative to the default output directory, and must be a file, not a directory. It previously said "relative to home dir", which was wrong.
 - `@modelcontextprotocol/server` and `@modelcontextprotocol/client` 2.0 → 2.4.
 - Added `sharp` (prebuilt binaries, no install script) for the inline copy. It is loaded lazily; if it is unavailable, captures fall back to path-only.
 - Bumped dev tooling: `vitest` and `@vitest/coverage-v8` 4 → 5, upgraded together because they peer-pin each other. No test changes were needed. A new Dependabot `vitest` group keeps them in one PR from now on, majors included.
+
+### Notes
+
+- Clients on older v1 SDKs (below about 1.17) log a harmless "Failed to compile output schema" warning when they connect, because the advertised `outputSchema` uses JSON Schema 2020-12. Tool calls still work.
 
 ## [1.5.0] - 2026-10-29
 
