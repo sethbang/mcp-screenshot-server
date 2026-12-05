@@ -288,5 +288,65 @@ describe('LinuxProvider', () => {
       expect(mockSleep).toHaveBeenCalledWith(0.3, signal);
       expect(mockExecFile).toHaveBeenCalledWith('scrot', ['-u', '/tmp/a.png'], { signal });
     });
+
+    it('propagates abort when xdotool search is aborted', async () => {
+      mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'scrot' || cmd === 'xdotool');
+      const ac = new AbortController();
+      const abortErr = new Error('aborted');
+      mockExecFile.mockImplementationOnce((async () => { ac.abort(); throw abortErr; }) as never);
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/a.png', windowName: 'Firefox', signal: ac.signal })
+      ).rejects.toBe(abortErr);
+      expect(mockExecFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('propagates abort when the window focus step is aborted', async () => {
+      mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'scrot' || cmd === 'xdotool');
+      const ac = new AbortController();
+      const abortErr = new Error('aborted');
+      mockExecFile.mockImplementationOnce((async () => {
+        ac.abort();
+        throw abortErr;
+      }) as never);
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/a.png', windowId: 7, signal: ac.signal })
+      ).rejects.toBe(abortErr);
+      expect(mockExecFile).toHaveBeenCalledTimes(1); // scrot never ran
+    });
+
+    it('propagates abort raised during the focus sleep', async () => {
+      mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'scrot' || cmd === 'xdotool');
+      const ac = new AbortController();
+      const abortErr = new Error('aborted');
+      mockSleep.mockImplementationOnce(async () => { ac.abort(); throw abortErr; });
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/a.png', windowId: 7, signal: ac.signal })
+      ).rejects.toBe(abortErr);
+      expect(mockExecFile).not.toHaveBeenCalledWith('scrot', expect.anything(), expect.anything());
+    });
+
+    it('still swallows non-abort xdotool failures when not aborted', async () => {
+      mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'maim' || cmd === 'xdotool');
+      const signal = new AbortController().signal;
+      mockExecFile.mockRejectedValueOnce(new Error('xdotool failed')); // search
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/a.png', windowName: 'Firefox', signal })
+      ).rejects.toThrow('maim requires a window ID'); // fell back, not the xdotool error
+
+    });
+
+    it('still swallows a non-abort focus failure when not aborted', async () => {
+      mockCommandExists.mockImplementation(async (cmd: string) => cmd === 'scrot' || cmd === 'xdotool');
+      const signal = new AbortController().signal;
+      mockExecFile.mockRejectedValueOnce(new Error('activate failed')); // focus
+
+      await provider.captureWindow({ outputPath: '/tmp/a.png', windowId: 7, signal });
+
+      expect(mockExecFile).toHaveBeenCalledWith('scrot', ['-u', '/tmp/a.png'], { signal });
+    });
   });
 });
