@@ -8,12 +8,12 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { makeCtx } from '../helpers/ctx.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 
 // Plain temp dir rather than createTempTestDir(): that helper creates directory
 // symlinks, which need extra privileges on Windows and aren't needed here.
@@ -104,6 +104,17 @@ describe.skipIf(!isWindows)('take_system_screenshot — Windows real capture', (
     expect(result.content[0].text).toContain('System screenshot saved');
     expectPng(dest);
   }, 30_000);
+
+  it('a cancel during the delay leaves no final file and no temp file', async () => {
+    const dest = join(dir, 'cancel-delay.png');
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 200);
+    const result = await capturedHandler({ mode: 'fullscreen', delay: 5, outputPath: dest }, makeCtx({ signal: ac.signal }).ctx);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('System screenshot cancelled');
+    expect(existsSync(dest)).toBe(false);
+    expect(readdirSync(dirname(dest)).filter(f => f.startsWith('_shot-'))).toEqual([]);
+  }, 10_000);
 
   it('captures a region at exactly the requested size', async () => {
     const dest = join(dir, 'win-region.png');

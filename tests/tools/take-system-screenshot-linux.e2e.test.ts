@@ -7,7 +7,8 @@
  */
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { makeCtx } from '../helpers/ctx.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
 
@@ -102,6 +103,17 @@ describe.skipIf(!isLinux)('take_system_screenshot — Linux real capture', () =>
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Output path validation failed');
   });
+
+  it('a cancel during the delay leaves no final file and no temp file', async () => {
+    const dest = join(tmp.allowed, 'cancel-delay.png');
+    const ac = new AbortController();
+    setTimeout(() => ac.abort(), 200);
+    const result = await capturedHandler({ mode: 'fullscreen', delay: 5, outputPath: dest }, makeCtx({ signal: ac.signal }).ctx);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('System screenshot cancelled');
+    expect(existsSync(dest)).toBe(false);
+    expect(readdirSync(dirname(dest)).filter(f => f.startsWith('_shot-'))).toEqual([]);
+  }, 10_000);
 });
 
 describe.skipIf(!isLinux)('LinuxProvider — platform detection', () => {
