@@ -7,20 +7,36 @@ const mockSemaphore = {
   release: vi.fn(),
 };
 
+// Inline policy is a module constant; the getter lets each test pick one.
+const { inlineState, mockBuildInlineImage } = vi.hoisted(() => ({
+  inlineState: { policy: 'none' as 'web' | 'all' | 'none' },
+  mockBuildInlineImage: vi.fn(),
+}));
+
 vi.mock('../../src/config/runtime.js', () => ({
   defaultOutDir: '/home/user/Desktop/Screenshots',
   ensureDefaultDirectory: vi.fn(),
+  inlineSemaphore: {},
   puppeteerSemaphore: {
     tryAcquire: (...args: unknown[]) => mockSemaphore.tryAcquire(...args),
     release: (...args: unknown[]) => mockSemaphore.release(...args),
   },
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   ALLOWED_OUTPUT_DIRS: ['/home/user/Desktop/Screenshots', '/tmp'],
   MAX_CONCURRENT_SCREENSHOTS: 3,
   ALLOW_LOCAL: false,
   SCREENSHOT_DEADLINE_MS: 1000,
+  get INLINE_POLICY() { return inlineState.policy; },
+}));
+
+// Unit tests never load real sharp: buildInlineImage is replaced, the pure
+// inlineEnabledFor is the real one.
+vi.mock('../../src/utils/inline-image.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/utils/inline-image.js')>()),
+  buildInlineImage: (...args: unknown[]) => mockBuildInlineImage(...args),
 }));
 
 vi.mock('../../src/validators/url.js', () => ({
@@ -124,6 +140,7 @@ registerTakeScreenshot(server);
 describe('take-screenshot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    inlineState.policy = 'none';
     mockSemaphore.tryAcquire.mockReturnValue(true);
     mockBrowser.newPage.mockResolvedValue(mockPage);
     mockBrowser.close.mockResolvedValue(undefined);
@@ -804,6 +821,156 @@ describe('take-screenshot', () => {
 
       expect(result.isError).toBeUndefined();
       expect(notify).not.toHaveBeenCalled();
+    });
+  });
+  describe('inline images', () => {
+    const IMAGE = { type: 'image' as const, data: 'AAAA', mimeType: 'image/jpeg' };
+
+    it('web, policy web: image block present, inline.included true, width/height set', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: true, image: IMAGE, width: 1568, height: 900, cropped: false });
+      const ac = new AbortController();
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.inline).toEqual({ included: true, width: 1568, height: 900, cropped: false });
+      expect(result.content).toEqual([
+        { type: 'text', text: 'Screenshot saved: ' + DEST },
+        IMAGE,
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(() => webOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+      // Inlines the committed file, with the request's signal
+      expect(mockBuildInlineImage).toHaveBeenCalledTimes(1);
+      expect(mockBuildInlineImage).toHaveBeenCalledWith(DEST, expect.objectContaining({ signal: ac.signal }));
+      // After the try/finally: browser closed and Puppeteer permit released first
+      const inlineAt = mockBuildInlineImage.mock.invocationCallOrder[0];
+      expect(mockBrowser.close.mock.invocationCallOrder[0]).toBeLessThan(inlineAt);
+      expect(mockSemaphore.release.mock.invocationCallOrder[0]).toBeLessThan(inlineAt);
+      expect(mockCommitOutput.mock.invocationCallOrder[0]).toBeLessThan(inlineAt);
+    });
+
+    it('web: inlines the renamed file when the requested path existed', async () => {
+      const renamed = '/home/user/Desktop/Screenshots/screenshot-1.png';
+      inlineState.policy = 'web';
+      validInputs();
+      mockCommitOutput.mockResolvedValueOnce({ path: renamed, renamed: true });
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: true, image: IMAGE, width: 10, height: 10, cropped: false });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(mockBuildInlineImage).toHaveBeenCalledWith(renamed, expect.anything());
+      expect(result.content).toEqual([
+        { type: 'text', text: `Screenshot saved: ${renamed}` },
+        IMAGE,
+        { type: 'text', text: `Requested path existed; saved as ${renamed}` },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+    });
+
+    it('web: a cropped inline copy adds the crop note', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: true, image: IMAGE, width: 1045, height: 1568, cropped: true });
+
+      const result = await capturedHandler({ url: 'https://example.com', fullPage: true }, makeCtx().ctx);
+
+      expect(result.structuredContent.inline).toEqual({ included: true, width: 1045, height: 1568, cropped: true });
+      expect(result.content).toEqual([
+        { type: 'text', text: 'Screenshot saved: ' + DEST },
+        IMAGE,
+        { type: 'text', text: 'Inline copy shows the top of the page; the full capture is in the file.' },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+    });
+
+    it('inline failure still returns success with the reason in structuredContent', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: false, reason: 'timed out' });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.path).toBe(DEST);
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'timed out' });
+      expect(result.content).toEqual([
+        { type: 'text', text: 'Screenshot saved: ' + DEST },
+        { type: 'text', text: 'Image not inlined: timed out.' },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(() => webOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+
+    it('web, policy none: never inlines, reason disabled, no note', async () => {
+      inlineState.policy = 'none';
+      validInputs();
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'disabled' });
+      expect(result.content).toHaveLength(2);
+    });
+
+    it('web: progress step 5 \'preparing image\' emitted only when inlining', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: true, image: IMAGE, width: 10, height: 10, cropped: false });
+      const on = makeCtx({ progressToken: 'tok-5' });
+
+      await capturedHandler({ url: 'https://example.com' }, on.ctx);
+
+      expect(on.notify).toHaveBeenCalledTimes(5);
+      expect(on.notify.mock.calls[4][0]).toEqual({
+        method: 'notifications/progress',
+        params: { progressToken: 'tok-5', progress: 5, total: 5, message: 'Preparing image' },
+      });
+      expect(on.notify.mock.invocationCallOrder[4]).toBeLessThan(mockBuildInlineImage.mock.invocationCallOrder[0]);
+
+      inlineState.policy = 'none';
+      validInputs();
+      const off = makeCtx({ progressToken: 'tok-4' });
+
+      await capturedHandler({ url: 'https://example.com' }, off.ctx);
+
+      expect(off.notify).toHaveBeenCalledTimes(4);
+      expect(off.notify.mock.calls.map(([n]) => n.params.message)).not.toContain('Preparing image');
+    });
+
+    it('web: blocked navigation returns err with no image block', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      mockPage.screenshot.mockImplementationOnce(async () => {
+        const call = mockPage.on.mock.calls.find(([event]) => event === 'response');
+        (call![1] as (r: unknown) => void)({
+          url: () => 'https://iframe.example/',
+          remoteAddress: () => ({ ip: '10.0.0.5', port: 443 }),
+          request: () => ({ isNavigationRequest: () => true }),
+        });
+      });
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(result.structuredContent).toBeUndefined();
+      expect(result.content.some((b: { type: string }) => b.type === 'image')).toBe(false);
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
+      expect(mockCommitOutput).not.toHaveBeenCalled();
+    });
+
+    it('web: err results never inline', async () => {
+      inlineState.policy = 'web';
+      validInputs();
+      mockPage.goto.mockRejectedValueOnce(new Error('net::ERR'));
+
+      const result = await capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
     });
   });
 });

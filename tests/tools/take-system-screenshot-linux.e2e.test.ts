@@ -14,12 +14,14 @@ import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
 let tmp: TempTestDir;
 
 // Mock only config to point at test directories
-vi.mock('../../src/config/runtime.js', () => ({
+vi.mock('../../src/config/runtime.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/runtime.js')>()),
   get defaultOutDir() { return tmp.allowed; },
   ensureDefaultDirectory: vi.fn(),
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   get ALLOWED_OUTPUT_DIRS() { return [tmp.allowed, '/tmp']; },
 }));
 

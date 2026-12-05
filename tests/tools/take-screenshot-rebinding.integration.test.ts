@@ -29,7 +29,8 @@ let allowLocal = false;
 
 const testSemaphore = new Semaphore(3);
 
-vi.mock('../../src/config/runtime.js', () => ({
+vi.mock('../../src/config/runtime.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/runtime.js')>()),
   get defaultOutDir() { return tmp.allowed; },
   ensureDefaultDirectory: vi.fn(),
   puppeteerSemaphore: {
@@ -38,11 +39,14 @@ vi.mock('../../src/config/runtime.js', () => ({
   },
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   get ALLOWED_OUTPUT_DIRS() { return [tmp.allowed, tmpdir()]; },
   MAX_CONCURRENT_SCREENSHOTS: 3,
   get ALLOW_LOCAL() { return allowLocal; },
   SCREENSHOT_DEADLINE_MS: 20_000,
+  // Inlining is covered in take-screenshot.integration.test.ts
+  INLINE_POLICY: 'none',
 }));
 
 // validateUrl waves everything through (the "rebinding" DNS answer);

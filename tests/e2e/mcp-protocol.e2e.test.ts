@@ -15,6 +15,13 @@ import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../src/server.js';
+import { createTestServer } from '../helpers/test-server.js';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { connectBuiltServer } from '../helpers/built-server.js';
+import { existsSync } from 'node:fs';
+import puppeteer from 'puppeteer';
 
 let client: Client;
 let cleanup: () => Promise<void>;
@@ -126,6 +133,50 @@ describe('MCP protocol — take_screenshot SSRF prevention', () => {
     const text = (result.content as any)[0]?.text;
     expect(text).toContain('URL validation failed');
   });
+});
+
+// The Linux Docker image installs with --ignore-scripts, so it has no Chromium
+// (and Chrome for Testing has no linux-arm64 build). The integration job's
+// real-sharp test covers web inlining on Linux. Elsewhere a missing Chromium
+// must fail loudly, so the skip is Linux-only.
+const hasChromium = await Promise.resolve()
+  .then(() => puppeteer.executablePath())
+  .then(p => existsSync(p), () => false);
+
+describe('MCP protocol — take_screenshot inline image', () => {
+  it.skipIf(process.platform === 'linux' && !hasChromium)('take_screenshot returns an image block', async () => {
+    // ALLOW_LOCAL is read at import, so the local test server needs its own
+    // server process; this also runs the real sharp install from build/.
+    const web = await createTestServer();
+    // Plain temp dir: createTempTestDir() makes symlinks, which Windows refuses.
+    const outDir = await mkdtemp(join(tmpdir(), 'mcp-inline-proto-'));
+    const local = await connectBuiltServer({ ALLOW_LOCAL: 'true' });
+    try {
+      const result = await local.callTool({
+        name: 'take_screenshot',
+        arguments: { url: `${web.url}/simple.html`, outputPath: join(outDir, 'inline.png') },
+      });
+
+      expect(result.isError).toBeUndefined();
+      const content = result.content as Array<{ type: string; text?: string; data?: string; mimeType?: string }>;
+      const sc = result.structuredContent as Record<string, any>;
+      expect(content[0]).toEqual({ type: 'text', text: `Screenshot saved: ${sc.path}` });
+      expect(content[1].type).toBe('image');
+      expect(content[1].mimeType).toBe('image/jpeg');
+      // A JPEG (FF D8 FF) within the base64 budget
+      const bytes = Buffer.from(content[1].data!, 'base64');
+      expect([...bytes.subarray(0, 3)]).toEqual([0xff, 0xd8, 0xff]);
+      expect(content[1].data!.length).toBeLessThanOrEqual(1_000_000);
+      expect(sc.inline).toMatchObject({ included: true, cropped: false });
+      expect(sc.inline.width).toBeGreaterThan(0);
+      expect(sc.inline.height).toBeGreaterThan(0);
+      expect(JSON.parse(content[content.length - 1].text!)).toEqual(sc);
+    } finally {
+      await local.close();
+      await web.close();
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 45_000);
 });
 
 describe('MCP protocol — take_system_screenshot', () => {

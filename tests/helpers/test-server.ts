@@ -36,6 +36,11 @@ export function createTestServer(): Promise<TestServer> {
       } else if (url === '/tall-page.html') {
         res.writeHead(200, { 'Content-Type': 'text/html' });
         res.end(`<html><body><div style="height:5000px;background:linear-gradient(red,blue)">Tall</div></body></html>`);
+      } else if (url === '/tall-4000.html') {
+        // Exactly 1280 x 4000 CSS px at a 1280-wide viewport: aspect 3.125, well over the 1.5 inline cap.
+        res.writeHead(200, { 'Content-Type': 'text/html' });
+        res.end(`<html><body style="margin:0"><div style="width:1280px;height:4000px;background:linear-gradient(#fff,#36c)">
+          <h1 style="margin:0;padding:24px;font:48px sans-serif">Top of the tall page</h1></div></body></html>`);
       } else if (url === '/popup.html') {
         // Opens a popup on load. Without popup blocking this both issues an
         // unvalidated request and wedges page.screenshot() indefinitely.

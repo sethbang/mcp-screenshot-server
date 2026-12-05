@@ -20,12 +20,14 @@ import { join } from 'node:path';
 let dir: string;
 
 // Mock only config to point at the test directory
-vi.mock('../../src/config/runtime.js', () => ({
+vi.mock('../../src/config/runtime.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/runtime.js')>()),
   get defaultOutDir() { return dir; },
   ensureDefaultDirectory: vi.fn(),
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   get ALLOWED_OUTPUT_DIRS() { return [dir]; },
 }));
 

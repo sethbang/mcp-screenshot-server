@@ -3,12 +3,13 @@ import { z } from 'zod';
 import { stat, unlink } from 'node:fs/promises';
 import puppeteer, { type Browser } from 'puppeteer';
 import { puppeteerSemaphore, defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
-import { ALLOWED_OUTPUT_DIRS, MAX_CONCURRENT_SCREENSHOTS, ALLOW_LOCAL, SCREENSHOT_DEADLINE_MS } from '../config/index.js';
+import { ALLOWED_OUTPUT_DIRS, MAX_CONCURRENT_SCREENSHOTS, ALLOW_LOCAL, SCREENSHOT_DEADLINE_MS, INLINE_POLICY } from '../config/index.js';
 import { validateUrl, isBlockedIp } from '../validators/url.js';
 import { validateOutputPath } from '../validators/path.js';
 import { okResult, err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
 import { makeProgress } from '../utils/progress.js';
+import { buildInlineImage, inlineEnabledFor, inlineResultParts } from '../utils/inline-image.js';
 import type { McpToolResponse } from '../types/index.js';
 import { webOutputSchema } from './output-schemas.js';
 
@@ -20,7 +21,7 @@ type CaptureOutcome =
   | { kind: 'saved'; finalUrl: string }
   | { kind: 'error'; response: McpToolResponse };
 
-/** Progress stages (D9). Task 6 adds stage 5, preparing image. */
+/** Progress stages (D9); stage 5, preparing image, is only sent when inlining. */
 const PROGRESS_TOTAL = 5;
 
 /** How long a graceful browser.close() may take before the process is killed. */
@@ -112,6 +113,9 @@ export function registerTakeScreenshot(server: McpServer): void {
       // abandoned and the browser must be killed, not closed gracefully.
       let killed = false;
       let deadlineTimer: NodeJS.Timeout | undefined;
+      // Set once the file is committed; the result is built after finally{},
+      // when the browser is dead and the Puppeteer permit is back (D8a).
+      let saved: { path: string; renamed: boolean; size: number; finalUrl: string } | undefined;
       let stopRace!: (reason: Error) => void;
       const stopped = new Promise<never>((_, reject) => { stopRace = reject; });
       // Once the race has lost, stopped's rejection has no other listener
@@ -275,20 +279,7 @@ export function registerTakeScreenshot(server: McpServer): void {
         // the temp file. (The client never sees this result.)
         if (signal.aborted) return err('Screenshot cancelled');
         const committed = await commitOutput(tmp, dest);
-        const structured = {
-          path: committed.path,
-          ...(committed.renamed ? { requestedPath: dest } : {}),
-          mimeType: mimeTypeForPath(committed.path),
-          bytes: size,
-          inline: { included: false, reason: 'disabled' },
-          url,
-          finalUrl: outcome.finalUrl,
-        };
-        return okResult({
-          text: `Screenshot saved: ${committed.path}`,
-          structured,
-          notes: committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : undefined,
-        });
+        saved = { ...committed, size, finalUrl: outcome.finalUrl };
       } catch (e) {
         // After an abort, which promise rejects first is not guaranteed.
         if (signal.aborted) return err('Screenshot cancelled');
@@ -313,6 +304,34 @@ export function registerTakeScreenshot(server: McpServer): void {
         // a commit, so ENOENT is expected). Never let cleanup mask the result.
         await unlink(tmp).catch(() => { /* already gone */ });
       }
+
+      // D8a: the file is saved; from here nothing may turn the result into an
+      // error. Inlining runs only now, so a slow sharp step never holds a
+      // Chromium slot, and its failures are reported in inline.reason.
+      let inlineOutcome;
+      if (inlineEnabledFor('web', INLINE_POLICY)) {
+        reportProgress(5, 'Preparing image');
+        inlineOutcome = await buildInlineImage(saved.path, { signal });
+      }
+      const { inline, image, notes } = inlineResultParts(inlineOutcome);
+      const structured = {
+        path: saved.path,
+        ...(saved.renamed ? { requestedPath: dest } : {}),
+        mimeType: mimeTypeForPath(saved.path),
+        bytes: saved.size,
+        inline,
+        url,
+        finalUrl: saved.finalUrl,
+      };
+      return okResult({
+        text: `Screenshot saved: ${saved.path}`,
+        structured,
+        image,
+        notes: [
+          ...(saved.renamed ? [`Requested path existed; saved as ${saved.path}`] : []),
+          ...notes,
+        ],
+      });
     }
   );
 }

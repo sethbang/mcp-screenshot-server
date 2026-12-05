@@ -3,11 +3,12 @@ import { z } from 'zod';
 import { existsSync } from 'fs';
 import { stat, unlink } from 'node:fs/promises';
 import { defaultOutDir, ensureDefaultDirectory } from '../config/runtime.js';
-import { ALLOWED_OUTPUT_DIRS } from '../config/index.js';
+import { ALLOWED_OUTPUT_DIRS, INLINE_POLICY } from '../config/index.js';
 import { validateOutputPath } from '../validators/path.js';
 import { okResult, err, timestamp, ensureDir, mimeTypeForPath } from '../utils/helpers.js';
 import { getScreenshotProvider } from '../utils/screenshot-provider.js';
 import { tempPathFor, commitOutput } from '../utils/output-file.js';
+import { buildInlineImage, inlineEnabledFor, inlineResultParts } from '../utils/inline-image.js';
 import { systemOutputSchema } from './output-schemas.js';
 
 // No semaphore — system screenshot tools are lightweight (< 100ms, < 10MB)
@@ -115,18 +116,28 @@ export function registerTakeSystemScreenshot(server: McpServer): void {
         // the temp file. (The client never sees this result.)
         if (signal.aborted) return err('System screenshot cancelled');
         const committed = await commitOutput(tmp, dest);
+        // D8a: the file is saved. buildInlineImage never throws, so inlining
+        // cannot turn this into an error; a failure is reported in inline.reason.
+        const inlineOutcome = inlineEnabledFor('system', INLINE_POLICY)
+          ? await buildInlineImage(committed.path, { signal })
+          : undefined;
+        const { inline, image, notes } = inlineResultParts(inlineOutcome);
         const structured = {
           path: committed.path,
           ...(committed.renamed ? { requestedPath: dest } : {}),
           mimeType: mimeTypeForPath(committed.path),
           bytes: size,
-          inline: { included: false, reason: 'disabled' },
+          inline,
           mode,
         };
         return okResult({
           text: `System screenshot saved: ${committed.path}`,
           structured,
-          notes: committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : undefined,
+          image,
+          notes: [
+            ...(committed.renamed ? [`Requested path existed; saved as ${committed.path}`] : []),
+            ...notes,
+          ],
         });
       } catch (e) {
         // Key off the signal, not the error: sleep rejects with signal.reason,

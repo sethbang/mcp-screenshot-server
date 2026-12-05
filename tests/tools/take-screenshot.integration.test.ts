@@ -20,6 +20,7 @@ import { tmpdir } from 'node:os';
 import { createTempTestDir, type TempTestDir } from '../helpers/temp-dir.js';
 import { createTestServer, type TestServer } from '../helpers/test-server.js';
 import { Semaphore } from '../../src/utils/semaphore.js';
+import sharp from 'sharp';
 
 let tmp: TempTestDir;
 let server: TestServer;
@@ -27,7 +28,8 @@ let server: TestServer;
 // Mock config to use test-specific directories
 const testSemaphore = new Semaphore(3);
 
-vi.mock('../../src/config/runtime.js', () => ({
+vi.mock('../../src/config/runtime.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/runtime.js')>()),
   get defaultOutDir() { return tmp.allowed; },
   ensureDefaultDirectory: vi.fn(),
   puppeteerSemaphore: {
@@ -36,11 +38,13 @@ vi.mock('../../src/config/runtime.js', () => ({
   },
 }));
 
-vi.mock('../../src/config/index.js', () => ({
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
   get ALLOWED_OUTPUT_DIRS() { return [tmp.allowed, tmpdir()]; },
   MAX_CONCURRENT_SCREENSHOTS: 3,
   ALLOW_LOCAL: false,
   SCREENSHOT_DEADLINE_MS: 20_000,
+  INLINE_POLICY: 'web',
 }));
 
 // Mock URL validator to allow our local test server.
@@ -163,6 +167,40 @@ describe('take_screenshot — real Puppeteer', () => {
     // Full page screenshot should be larger than a viewport-only screenshot
     const fullPageSize = statSync(`${tmp.allowed}/fullpage.png`).size;
     expect(fullPageSize).toBeGreaterThan(1000);
+  }, 30_000);
+
+  it('take_screenshot of a 1280-wide, 4000px-tall local page returns a cropped JPEG ≤ 1,000,000 base64 chars, height 1568 and width ≥ 1000', async () => {
+    const out = `${tmp.allowed}/tall-inline.png`;
+    const result = await capturedHandler({
+      url: `${server.url}/tall-4000.html`,
+      width: 1280,
+      height: 800,
+      fullPage: true,
+      outputPath: out,
+    }, makeCtx().ctx);
+
+    expect(result.isError).toBeUndefined();
+    expect(result.content[0].text).toBe(`Screenshot saved: ${result.structuredContent.path}`);
+    // The saved file is the full capture, untouched
+    const saved = await sharp(readFileSync(out)).metadata();
+    expect(saved).toMatchObject({ format: 'png', width: 1280, height: 4000 });
+
+    const image = result.content[1];
+    expect(image.type).toBe('image');
+    expect(image.mimeType).toBe('image/jpeg');
+    expect(image.data.length).toBeLessThanOrEqual(1_000_000);
+    // Real sharp produced a real JPEG of the top region
+    const inline = await sharp(Buffer.from(image.data, 'base64')).metadata();
+    expect(inline.format).toBe('jpeg');
+    expect(inline.height).toBe(1568);
+    expect(inline.width).toBeGreaterThanOrEqual(1000);
+    expect(result.structuredContent.inline).toEqual({
+      included: true, width: inline.width, height: 1568, cropped: true,
+    });
+    expect(result.content[2]).toEqual({
+      type: 'text', text: 'Inline copy shows the top of the page; the full capture is in the file.',
+    });
+    expect(JSON.parse(result.content[3].text)).toEqual(result.structuredContent);
   }, 30_000);
 
   it('waits for a dynamically added element before capture', async () => {

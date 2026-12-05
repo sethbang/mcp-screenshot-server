@@ -3,9 +3,28 @@ import { makeCtx } from '../helpers/ctx.js';
 
 // ── Mock dependencies ──────────────────────────────────────────────────────
 
+// Inline policy is a module constant; the getter lets each test pick one.
+const { inlineState, mockBuildInlineImage } = vi.hoisted(() => ({
+  inlineState: { policy: 'web' as 'web' | 'all' | 'none' },
+  mockBuildInlineImage: vi.fn(),
+}));
+
 vi.mock('../../src/config/runtime.js', () => ({
   defaultOutDir: '/home/user/Desktop/Screenshots',
   ensureDefaultDirectory: vi.fn(),
+  inlineSemaphore: {},
+}));
+
+vi.mock('../../src/config/index.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/config/index.js')>()),
+  get INLINE_POLICY() { return inlineState.policy; },
+}));
+
+// Unit tests never load real sharp: buildInlineImage is replaced, the pure
+// inlineEnabledFor is the real one.
+vi.mock('../../src/utils/inline-image.js', async (importActual) => ({
+  ...(await importActual<typeof import('../../src/utils/inline-image.js')>()),
+  buildInlineImage: (...args: unknown[]) => mockBuildInlineImage(...args),
 }));
 
 vi.mock('../../src/validators/path.js', () => ({
@@ -91,6 +110,7 @@ registerTakeSystemScreenshot(server);
 describe('take-system-screenshot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    inlineState.policy = 'web';
     mockProvider.captureFullscreen.mockResolvedValue(undefined);
     mockProvider.captureWindow.mockResolvedValue(undefined);
     mockProvider.captureRegion.mockResolvedValue(undefined);
@@ -461,6 +481,89 @@ describe('take-system-screenshot', () => {
       expect(result.content[0].text).toBe('System screenshot cancelled');
       expect(mockCommitOutput).not.toHaveBeenCalled();
       expect(mockUnlink).toHaveBeenCalledWith(TMP);
+    });
+  });
+  describe('inline images', () => {
+    const IMAGE = { type: 'image' as const, data: 'BBBB', mimeType: 'image/jpeg' };
+
+    beforeEach(() => {
+      mockValidateOutputPath.mockReset();
+      mockExistsSync.mockReset();
+    });
+
+    it('system, policy web: no image block, reason \'disabled\'', async () => {
+      inlineState.policy = 'web';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'disabled' });
+      expect(result.content.some((b: { type: string }) => b.type === 'image')).toBe(false);
+      expect(result.content).toHaveLength(2);
+    });
+
+    it('system, policy all: image present', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: true, image: IMAGE, width: 1568, height: 980, cropped: false });
+      const ac = new AbortController();
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx({ signal: ac.signal }).ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(mockBuildInlineImage).toHaveBeenCalledWith(DEST, expect.objectContaining({ signal: ac.signal }));
+      expect(mockCommitOutput.mock.invocationCallOrder[0]).toBeLessThan(mockBuildInlineImage.mock.invocationCallOrder[0]);
+      expect(result.structuredContent.inline).toEqual({ included: true, width: 1568, height: 980, cropped: false });
+      expect(result.content).toEqual([
+        { type: 'text', text: 'System screenshot saved: ' + DEST },
+        IMAGE,
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(() => systemOutputSchema.strict().parse(result.structuredContent)).not.toThrow();
+    });
+
+    it('system, policy none: never inlines', async () => {
+      inlineState.policy = 'none';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'disabled' });
+    });
+
+    it('system: inline failure still returns success with the reason in structuredContent', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockExistsSync.mockReturnValueOnce(true);
+      mockBuildInlineImage.mockResolvedValueOnce({ ok: false, reason: 'busy' });
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBeUndefined();
+      expect(result.structuredContent.inline).toEqual({ included: false, reason: 'busy' });
+      expect(result.content).toEqual([
+        { type: 'text', text: 'System screenshot saved: ' + DEST },
+        { type: 'text', text: 'Image not inlined: busy.' },
+        { type: 'text', text: JSON.stringify(result.structuredContent) },
+      ]);
+      expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+    });
+
+    it('system: err results never inline', async () => {
+      inlineState.policy = 'all';
+      mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
+      mockProvider.captureFullscreen.mockRejectedValueOnce(new Error('boom'));
+
+      const result = await capturedHandler({ mode: 'fullscreen' }, makeCtx().ctx);
+
+      expect(result.isError).toBe(true);
+      expect(mockBuildInlineImage).not.toHaveBeenCalled();
     });
   });
 });

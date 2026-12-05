@@ -134,3 +134,28 @@ export async function buildInlineImage(
     if (signal && onAbort) signal.removeEventListener('abort', onAbort);
   }
 }
+
+/** Note added when a tall capture's inline copy is only its top region (D3). */
+export const CROPPED_NOTE = 'Inline copy shows the top of the page; the full capture is in the file.';
+
+/**
+ * Turn an inline outcome (or `undefined` when the policy disabled inlining)
+ * into the result parts okResult() needs (D4): the `inline` structured field,
+ * the image block, and any note. The reason always lands in `inline.reason`,
+ * since some clients drop text blocks when structuredContent is present.
+ */
+export function inlineResultParts(outcome: InlineOutcome | undefined): {
+  inline: { included: boolean; reason?: string; width?: number; height?: number; cropped?: boolean };
+  image?: ImageBlock;
+  notes: string[];
+} {
+  if (!outcome) return { inline: { included: false, reason: 'disabled' }, notes: [] };
+  if (!outcome.ok) {
+    return { inline: { included: false, reason: outcome.reason }, notes: [`Image not inlined: ${outcome.reason}.`] };
+  }
+  return {
+    inline: { included: true, width: outcome.width, height: outcome.height, cropped: outcome.cropped },
+    image: outcome.image,
+    notes: outcome.cropped ? [CROPPED_NOTE] : [],
+  };
+}
