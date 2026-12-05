@@ -209,28 +209,41 @@ export class LinuxProvider implements ScreenshotProvider {
   }
 
   /**
-   * Find an X11 window ID by application name using xdotool. Throws a helpful
-   * install hint when xdotool is missing — without it, no Linux backend can
-   * honor a windowName request.
+   * Find an X11 window ID by application name using xdotool. Never returns
+   * undefined: a missing match or any lookup failure throws, so a named
+   * capture can never silently fall back to the focused window.
    */
-  private async findXWindowId(name: string, signal?: AbortSignal): Promise<string | undefined> {
-    if (!(await commandExists('xdotool'))) {
+  private async findXWindowId(name: string, signal?: AbortSignal): Promise<string> {
+    const notInstalled = async (): Promise<Error> => {
       const distro = await detectLinuxDistro();
       const installCmd = getInstallCommand(distro.packageManager, ['xdotool']);
-      throw new Error(
+      return new Error(
         'Window-by-name capture requires xdotool, which is not installed. ' +
         `Install it with: ${installCmd}. ` +
         'Alternatively, pass an explicit windowId.'
       );
-    }
+    };
+    if (!(await commandExists('xdotool'))) throw await notInstalled();
     try {
       const { stdout } = await execFileAsync('xdotool', ['search', '--name', name], { signal });
-      const ids = stdout.trim().split('\n').filter(Boolean);
-      return ids[0]; // Return first match
+      const id = stdout.trim().split('\n').filter(Boolean)[0];
+      if (id) return id;
     } catch (err) {
       if (signal?.aborted) throw err;
-      return undefined;
+      const e = err as { code?: unknown; stderr?: unknown; message?: string };
+      if (e.code === 'ENOENT') throw await notInstalled();
+      // xdotool search exits 1 when nothing matches.
+      if (e.code !== 1) {
+        const stderr = typeof e.stderr === 'string' ? e.stderr.trim() : '';
+        const detail = stderr || e.message || String(err);
+        throw new Error(
+          `Window lookup failed for "${name}": ${detail}. ` +
+          'This is expected on Wayland sessions, where xdotool cannot see native windows. ' +
+          'Pass windowId instead.'
+        );
+      }
     }
+    throw new Error(`Window not found: ${name}`);
   }
 
   /**
