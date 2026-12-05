@@ -105,8 +105,9 @@ export function registerTakeScreenshot(server: McpServer): void {
         );
       }
 
-      // Declare browser outside try block to ensure cleanup in finally
-      let browser: Browser | undefined;
+      // Kept outside the try block so finally{} can always reach the browser,
+      // including one whose launch() is still pending when the race is lost.
+      let launching: Promise<Browser> | undefined;
       // Set when the deadline fires or the client cancels: the capture is
       // abandoned and the browser must be killed, not closed gracefully.
       let killed = false;
@@ -140,7 +141,7 @@ export function registerTakeScreenshot(server: McpServer): void {
           browserArgs.push(`--host-resolver-rules=MAP ${urlValidation.hostname} ${pinnedIp}`);
         }
         progress(1, 'Launching browser');
-        const launched = await puppeteer.launch({
+        launching = puppeteer.launch({
           headless: true,
           args: browserArgs,
           // SEC-006: Puppeteer disables Chromium's popup blocker by default. Keep it
@@ -150,13 +151,11 @@ export function registerTakeScreenshot(server: McpServer): void {
           // so the blocker stops every window.open() / target=_blank.
           ignoreDefaultArgs: ['--disable-popup-blocking'],
         });
-        browser = launched;
-        // The deadline or a cancel may have fired while launch() was pending;
-        // finally{} has already run, so this browser is ours to kill.
-        if (killed) {
-          await shutdownBrowser(launched, true);
-          throw new Error('capture abandoned during launch');
-        }
+        const launched = await launching;
+        // The deadline or a cancel fired while launch() was pending. finally{}
+        // is waiting on the same launch and kills this browser before releasing
+        // the permit; just make sure nothing here uses it.
+        if (killed) throw new Error('capture abandoned during launch');
         // SEC-006: Defense in depth — close any popup that slips past the blocker.
         launched.on('targetcreated', (target) => {
           if (target.opener()) {
@@ -299,8 +298,12 @@ export function registerTakeScreenshot(server: McpServer): void {
         signal.removeEventListener('abort', onAbort);
         // Ensure browser is always closed to prevent resource leaks
         // Close browser BEFORE releasing semaphore to avoid briefly exceeding concurrency limit.
+        // SEC-005: if the race was lost while launch() is still pending, wait for
+        // it to settle and kill the result first; releasing earlier would let a
+        // tight cancel loop start Chromium processes beyond the limit.
         // On timeout or cancel, skip the graceful close (it would likely hang too)
         // and kill outright.
+        const browser = launching && await launching.catch(() => undefined);
         if (browser) {
           await shutdownBrowser(browser, killed);
         }

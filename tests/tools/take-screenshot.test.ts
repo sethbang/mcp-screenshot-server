@@ -520,29 +520,38 @@ describe('take-screenshot', () => {
     expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
   });
 
-  it('kills the browser when the deadline passes during launch', async () => {
-    vi.useFakeTimers();
-    validInputs();
-    let finishLaunch!: () => void;
-    mockLaunch.mockImplementationOnce(() => new Promise(resolve => {
-      finishLaunch = () => resolve({
+  /** launch() stays pending until the returned finish/fail is called. */
+  function deferLaunch() {
+    const ctl = { finish: () => {}, fail: (_e: Error) => {} };
+    mockLaunch.mockImplementationOnce(() => new Promise((resolve, reject) => {
+      ctl.finish = () => resolve({
         newPage: () => mockBrowser.newPage(),
         close: () => mockBrowser.close(),
         on: (...args: unknown[]) => mockBrowser.on(...args),
         process: () => mockProcess,
       } as any);
+      ctl.fail = reject;
     }));
+    return ctl;
+  }
+
+  it('kills the browser when the deadline passes during launch, before releasing the permit', async () => {
+    vi.useFakeTimers();
+    validInputs();
+    const launch = deferLaunch();
 
     const pending = capturedHandler({ url: 'https://example.com' }, makeCtx().ctx);
     await vi.advanceTimersByTimeAsync(1000);
+    // SEC-005: the Chromium being started still counts against the limit
+    expect(mockSemaphore.release).not.toHaveBeenCalled();
+
+    launch.finish();
     const result = await pending;
     expect(result.content[0].text).toContain('timed out');
-    expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
-
-    // Launch completes after the handler has already returned — no orphan
-    finishLaunch();
-    await vi.advanceTimersByTimeAsync(0);
     expect(mockProcess.kill).toHaveBeenCalledWith('SIGKILL');
+    expect(mockProcess.kill.mock.invocationCallOrder[0])
+      .toBeLessThan(mockSemaphore.release.mock.invocationCallOrder[0]);
+    expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
     expect(mockBrowser.newPage).not.toHaveBeenCalled();
   });
 
@@ -715,6 +724,50 @@ describe('take-screenshot', () => {
       expect(mockCommitOutput).not.toHaveBeenCalled();
       expect(mockUnlink).toHaveBeenCalledWith(TMP);
       expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
+      expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
+    });
+
+    it('web: abort during launch holds the permit until the launched browser is force-killed', async () => {
+      validInputs();
+      const ac = new AbortController();
+      const launch = deferLaunch();
+
+      const pending = capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+      await vi.waitFor(() => expect(mockLaunch).toHaveBeenCalled());
+      ac.abort();
+      await new Promise(r => setTimeout(r, 10));
+      // SEC-005: no permit is returned while a Chromium may still be starting
+      expect(mockSemaphore.release).not.toHaveBeenCalled();
+
+      launch.finish();
+      const result = await pending;
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('Screenshot cancelled');
+      expect(mockBrowser.close).not.toHaveBeenCalled();
+      expect(mockProcess.kill).toHaveBeenCalledWith('SIGKILL');
+      expect(mockProcess.kill.mock.invocationCallOrder[0])
+        .toBeLessThan(mockSemaphore.release.mock.invocationCallOrder[0]);
+      expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
+      expect(mockBrowser.newPage).not.toHaveBeenCalled();
+    });
+
+    it('web: launch rejecting after an abort releases the permit exactly once', async () => {
+      validInputs();
+      const ac = new AbortController();
+      const launch = deferLaunch();
+
+      const pending = capturedHandler({ url: 'https://example.com' }, makeCtx({ signal: ac.signal }).ctx);
+      await vi.waitFor(() => expect(mockLaunch).toHaveBeenCalled());
+      ac.abort();
+      await new Promise(r => setTimeout(r, 10));
+      expect(mockSemaphore.release).not.toHaveBeenCalled();
+
+      launch.fail(new Error('Failed to launch the browser process'));
+      const result = await pending;
+
+      expect(result.content[0].text).toBe('Screenshot cancelled');
+      expect(mockProcess.kill).not.toHaveBeenCalled();
       expect(mockSemaphore.release).toHaveBeenCalledTimes(1);
     });
 
