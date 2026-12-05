@@ -1016,9 +1016,11 @@ describe('take-screenshot', () => {
       });
       const { ctx } = makeCtx({ signal: ac.signal });
 
-      await capturedHandler({ url: 'https://example.com' }, ctx);
+      const result = await capturedHandler({ url: 'https://example.com' }, ctx);
       await new Promise(r => setTimeout(r, 20));
 
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toBe('Screenshot cancelled');
       expect(mockEnsureDir).not.toHaveBeenCalled();
     });
 
