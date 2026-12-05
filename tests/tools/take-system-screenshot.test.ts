@@ -112,6 +112,14 @@ registerTakeSystemScreenshot(server);
 describe('take-system-screenshot', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps once-queues; reset so a test that queues a value it
+    // never consumes cannot leak into whichever test runs next.
+    for (const m of [
+      mockValidateOutputPath, mockExistsSync, mockStat, mockUnlink, mockCommitOutput,
+      mockBuildInlineImage,
+      mockProvider.isAvailable, mockProvider.captureFullscreen,
+      mockProvider.captureWindow, mockProvider.captureRegion,
+    ]) m.mockReset();
     inlineState.policy = 'web';
     mockProvider.captureFullscreen.mockResolvedValue(undefined);
     mockProvider.captureWindow.mockResolvedValue(undefined);
@@ -344,12 +352,6 @@ describe('take-system-screenshot', () => {
     expect(result.content[0].text).toContain('No screenshot tools found');
   });
   describe('structured output', () => {
-    // An earlier test ("provider is unavailable") leaves a queued once-value behind.
-    beforeEach(() => {
-      mockValidateOutputPath.mockReset();
-      mockExistsSync.mockReset();
-    });
-
     it('first text block is byte-identical: \'System screenshot saved: \' + path', async () => {
       mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
       mockExistsSync.mockReturnValueOnce(true);
@@ -417,7 +419,7 @@ describe('take-system-screenshot', () => {
         expect(r.structuredContent).toBeUndefined();
       }
     });
-      it('a pre-commit stat failure returns err and never commits', async () => {
+    it('a pre-commit stat failure returns err and never commits', async () => {
       mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
       mockExistsSync.mockReturnValueOnce(true);
       mockStat.mockRejectedValueOnce(new Error('ENOENT: temp gone'));
@@ -449,11 +451,6 @@ describe('take-system-screenshot', () => {
   // format from it) and the reported mimeType all follow one effective format.
   describe('effective image format', () => {
     const DIR = '/home/user/Desktop/Screenshots';
-
-    beforeEach(() => {
-      mockValidateOutputPath.mockReset();
-      mockExistsSync.mockReset();
-    });
 
     it.each([
       ['no format, .png path', undefined, 'shot.png', 'png', '.png', 'image/png'],
@@ -549,11 +546,6 @@ describe('take-system-screenshot', () => {
   // D8a / #3: once the commit succeeds the file is saved; a cancel that lands
   // after that point must not turn the call into an error or delete it.
   describe('cancel after commit', () => {
-    beforeEach(() => {
-      mockValidateOutputPath.mockReset();
-      mockExistsSync.mockReset();
-    });
-
     it('system: a cancel during the commit keeps the saved file and returns success', async () => {
       mockValidateOutputPath.mockResolvedValueOnce({ valid: true, path: DEST });
       mockExistsSync.mockReturnValueOnce(true);
@@ -592,11 +584,6 @@ describe('take-system-screenshot', () => {
 
   describe('inline images', () => {
     const IMAGE = { type: 'image' as const, data: 'BBBB', mimeType: 'image/jpeg' };
-
-    beforeEach(() => {
-      mockValidateOutputPath.mockReset();
-      mockExistsSync.mockReset();
-    });
 
     it('system, policy web: no image block, reason \'disabled\'', async () => {
       inlineState.policy = 'web';
