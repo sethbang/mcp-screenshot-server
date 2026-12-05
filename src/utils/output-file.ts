@@ -9,7 +9,7 @@
 import { randomBytes } from 'node:crypto';
 import { constants } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
-import { basename, dirname, extname, join } from 'node:path';
+import { basename, dirname, extname, join, resolve } from 'node:path';
 
 /** The filesystem calls commitOutput needs; injectable for tests. */
 export interface OutputFs {
@@ -21,17 +21,33 @@ const MAX_RENAME_ATTEMPTS = 1000;
 const TEMP_PREFIX = '_shot-';
 
 /**
- * Temp path next to `finalPath`, keeping its extension (Puppeteer and the native
- * tools infer the image format from it): `<dir>/_shot-<random><ext>`.
+ * Defence in depth (SEC-004): every file this module writes must sit in the
+ * destination's own directory, which validateOutputPath already checked.
+ * validateOutputPath rejecting directories is the real guard; this only
+ * catches a future change that builds a name outside that directory.
+ */
+function assertSameDir(candidate: string, finalPath: string): void {
+  if (resolve(dirname(candidate)) !== resolve(dirname(finalPath))) {
+    throw new Error(`refusing to write ${candidate}: outside the directory of ${finalPath}`);
+  }
+}
+
+/**
+ * Temp path next to `finalPath`: `<dir>/_shot-<random><ext>`. `ext` defaults to
+ * `finalPath`'s extension (Puppeteer and the Linux tools infer the image format
+ * from it); pass one to force the format a backend writes.
  *
  * The name must not start with a dot: macOS `screencapture` refuses to write
  * hidden files ("cannot write file to intended destination") and exits 0.
  */
 export function tempPathFor(
   finalPath: string,
-  rand: () => string = () => randomBytes(6).toString('hex'),
+  { ext = extname(finalPath), rand = () => randomBytes(6).toString('hex') }:
+    { ext?: string; rand?: () => string } = {},
 ): string {
-  return join(dirname(finalPath), TEMP_PREFIX + rand() + extname(finalPath));
+  const tmp = join(dirname(finalPath), TEMP_PREFIX + rand() + ext);
+  assertSameDir(tmp, finalPath);
+  return tmp;
 }
 
 /**
@@ -49,8 +65,12 @@ export async function commitOutput(
   const ext = extname(finalPath);
   const stem = basename(finalPath, ext);
   try {
+    // A trailing separator names a directory; basename() would drop it and
+    // the candidates below would land in the directory's parent.
+    if (/[\\/]$/.test(finalPath)) throw new Error(`${finalPath} is not a file name`);
     for (let n = 0; n <= MAX_RENAME_ATTEMPTS; n++) {
       const candidate = n === 0 ? finalPath : join(dir, `${stem}-${n}${ext}`);
+      assertSameDir(candidate, finalPath);
       try {
         await fs.copyFile(tmp, candidate, constants.COPYFILE_EXCL);
         return { path: candidate, renamed: n > 0 };

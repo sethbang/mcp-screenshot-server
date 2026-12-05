@@ -263,6 +263,28 @@ describe('take_screenshot — real Puppeteer', () => {
     expect(result.content[0].text).toContain('Output path validation failed');
   }, 30_000);
 
+  // SEC-004: outputPath naming an allowed root (the "~/Downloads" case) used to
+  // write <root>-1 and a _shot-* temp file into the root's parent.
+  it.each([
+    ['an allowed root', () => tmp.allowed],
+    ['an existing subdirectory', () => `${tmp.allowed}/sub`],
+  ])('outputPath set to %s errors and writes nothing anywhere', async (_label, input) => {
+    const parentBefore = readdirSync(tmp.root).sort();
+    const allowedBefore = readdirSync(tmp.allowed).sort();
+    const subBefore = readdirSync(`${tmp.allowed}/sub`).sort();
+
+    const result = await capturedHandler({
+      url: `${server.url}/simple.html`,
+      outputPath: input(),
+    }, makeCtx().ctx);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('outputPath is a directory');
+    expect(readdirSync(tmp.root).sort()).toEqual(parentBefore);
+    expect(readdirSync(tmp.allowed).sort()).toEqual(allowedBefore);
+    expect(readdirSync(`${tmp.allowed}/sub`).sort()).toEqual(subBefore);
+  }, 30_000);
+
   it('rejects when semaphore permits are exhausted', async () => {
     // Drain the semaphore manually, then verify the handler rejects
     const acquired: boolean[] = [];

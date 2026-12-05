@@ -104,4 +104,17 @@ describe('validateOutputPath — real filesystem', () => {
     expect(result.path).toContain(tmp.allowed);
     expect(result.path).toContain('myfile.png');
   });
+
+  it.each([
+    ['the allowed root itself', () => tmp.allowed],
+    ['an existing subdirectory', () => `${tmp.allowed}/sub`],
+    ['a symlink to a directory', () => `${tmp.allowed}/legit-link`],
+    ['"."', () => '.'],
+    ['a trailing slash', () => `${tmp.allowed}/sub/`],
+  ])('rejects %s (a directory, not a file name)', async (_label, input) => {
+    const config = { allowedOutputDirs: [tmp.allowed], defaultOutDir: tmp.allowed };
+    const result = await validateOutputPath(input(), defaultName, config);
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain('outputPath is a directory');
+  });
 });

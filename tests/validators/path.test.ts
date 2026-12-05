@@ -23,7 +23,8 @@ const TEST_CONFIG: PathConfig = {
 };
 
 // Mock FS where realpath returns identity for allowed dirs and paths within them
-function buildMockFs(extra?: Map<string, string | Error>) {
+// (the allowed roots are directories).
+function buildMockFs(extra?: Map<string, string | Error>, extraDirs: string[] = []) {
   const mappings = new Map<string, string | Error>([
     [ALLOWED_DESKTOP, ALLOWED_DESKTOP],
     [TMP, TMP],
@@ -33,7 +34,7 @@ function buildMockFs(extra?: Map<string, string | Error>) {
   if (extra) {
     for (const [k, v] of extra) mappings.set(k, v);
   }
-  return createMockFs(mappings);
+  return createMockFs(mappings, [ALLOWED_DESKTOP, TMP, ALLOWED_DOWNLOADS, ALLOWED_DOCUMENTS, ...extraDirs]);
 }
 
 describe('validateOutputPath', () => {
@@ -143,6 +144,58 @@ describe('validateOutputPath', () => {
     const result = await validateOutputPath(target, 'default.png', TEST_CONFIG, fs);
     expect(result.valid).toBe(false);
     expect(result.error).toContain('Parent directory does not exist');
+  });
+});
+
+// SEC-004: a directory is not a file name. Before 1.6.0's commit step this
+// failed with EISDIR; with it, tempPathFor/commitOutput work from the
+// directory's parent, so an allowed root (e.g. ~/Downloads) escaped one level.
+describe('validateOutputPath — directories are rejected', () => {
+  // Default dir inside an allowed root, so "." and ".." stay contained.
+  const DEFAULT_DIR = path.join(ALLOWED_DOCUMENTS, 'screenshots');
+  const SUB = path.join(DEFAULT_DIR, 'sub');
+  const DIR_CONFIG: PathConfig = {
+    allowedOutputDirs: [ALLOWED_DOCUMENTS, TMP],
+    defaultOutDir: DEFAULT_DIR,
+  };
+  const fs = buildMockFs(
+    new Map([[DEFAULT_DIR, DEFAULT_DIR], [SUB, SUB]]),
+    [DEFAULT_DIR, SUB],
+  );
+
+  it.each([
+    ['an allowed root itself', ALLOWED_DOCUMENTS],
+    ['the system temp root', TMP],
+    ['an existing subdirectory', SUB],
+    ['an existing subdirectory, relative', 'sub'],
+    ['"."', '.'],
+    ['".."', '..'],
+  ])('rejects %s', async (_label, input) => {
+    const result = await validateOutputPath(input, 'default.png', DIR_CONFIG, fs);
+    expect(result.valid).toBe(false);
+    expect(result.error).toMatch(/outputPath is a directory; give a file name \(e\.g\. .*shot\.png\)/);
+  });
+
+  it.each([
+    ['an existing directory', SUB + path.sep],
+    ['a directory that does not exist yet', path.join(DEFAULT_DIR, 'newdir') + path.sep],
+    ['a relative path', 'newdir/'],
+  ])('rejects a trailing separator on %s', async (_label, input) => {
+    const result = await validateOutputPath(input, 'default.png', DIR_CONFIG, fs);
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain('outputPath is a directory');
+  });
+
+  it('still accepts a file inside an existing subdirectory', async () => {
+    const result = await validateOutputPath(path.join(SUB, 'a.png'), 'default.png', DIR_CONFIG, fs);
+    expect(result).toEqual({ valid: true, path: path.join(SUB, 'a.png') });
+  });
+
+  it('keeps the allowlist error for a directory outside every allowed root', async () => {
+    const f = buildMockFs(new Map([[FORBIDDEN_DIR, FORBIDDEN_DIR]]), [FORBIDDEN_DIR]);
+    const result = await validateOutputPath(FORBIDDEN_DIR, 'default.png', DIR_CONFIG, f);
+    expect(result.valid).toBe(false);
+    expect(result.error).toContain('allowed directories');
   });
 });
 
