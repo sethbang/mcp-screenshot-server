@@ -75,7 +75,7 @@ describe('buildInlineImage', () => {
     if (r.ok) expect(r.image).toMatchObject({ type: 'image', mimeType: 'image/jpeg' });
   });
 
-  it('crops the top when aspect > 1.5 and reports cropped', async () => {
+  it('crops the top when taller than max(1.5 × width, 1568) and reports cropped', async () => {
     const fake = makeFake({ width: 1280, height: 5000 });
     const r = await buildInlineImage('/x.png', deps(fake));
     expect(fake.calls).toContainEqual(['extract', { left: 0, top: 0, width: 1280, height: 1920 }]);
@@ -151,8 +151,66 @@ describe('buildInlineImage', () => {
   it('sharp throwing -> unreadable image', async () => {
     const fake = makeFake();
     fake.sharpFn.mockImplementation(() => { throw new Error('bad'); });
+    const sem = new Semaphore(1);
+    const r = await buildInlineImage('/x.png', deps(fake, { semaphore: sem }));
+    expect(r).toEqual({ ok: false, reason: 'unreadable image' });
+    expect(sem.available).toBe(1);
+  });
+
+  it('zero-dimension metadata -> unreadable image', async () => {
+    const fake = makeFake({ width: 0, height: 600 });
     const r = await buildInlineImage('/x.png', deps(fake));
     expect(r).toEqual({ ok: false, reason: 'unreadable image' });
+  });
+
+  it('does not crop 1200x1800 (exactly max(1800, 1568))', async () => {
+    const fake = makeFake({ width: 1200, height: 1800 });
+    const r = await buildInlineImage('/x.png', deps(fake));
+    expect(fake.calls.some(c => c[0] === 'extract')).toBe(false);
+    expect(r).toMatchObject({ ok: true, cropped: false });
+  });
+
+  it('crops 1200x1801 to 1200x1800', async () => {
+    const fake = makeFake({ width: 1200, height: 1801 });
+    const r = await buildInlineImage('/x.png', deps(fake));
+    expect(fake.calls).toContainEqual(['extract', { left: 0, top: 0, width: 1200, height: 1800 }]);
+    expect(r).toMatchObject({ ok: true, cropped: true });
+  });
+
+  it('extract runs before resize', async () => {
+    const fake = makeFake({ width: 1280, height: 5000 });
+    await buildInlineImage('/x.png', deps(fake));
+    const names = fake.calls.map(c => c[0]);
+    expect(names.indexOf('extract')).toBeGreaterThanOrEqual(0);
+    expect(names.indexOf('extract')).toBeLessThan(names.indexOf('resize'));
+  });
+
+  it('accepts a result exactly at INLINE_MAX_BYTES', async () => {
+    const fake = makeFake({ sizes: { 80: 1_000_000 } });
+    const r = await buildInlineImage('/x.png', deps(fake));
+    expect(r.ok).toBe(true);
+    expect(fake.calls.filter(c => c[0] === 'jpeg')).toHaveLength(1);
+  });
+
+  it('rejects a result one base64 quantum over at every quality', async () => {
+    const fake = makeFake({ sizes: { 80: 1_000_004, 65: 1_000_004, 50: 1_000_004 } });
+    const r = await buildInlineImage('/x.png', deps(fake));
+    expect(r).toEqual({ ok: false, reason: 'too large to inline' });
+  });
+
+  it('clears its timer and abort listener after success', async () => {
+    vi.useFakeTimers();
+    try {
+      const fake = makeFake();
+      const ac = new AbortController();
+      const removeSpy = vi.spyOn(ac.signal, 'removeEventListener');
+      const r = await buildInlineImage('/x.png', deps(fake, { signal: ac.signal }));
+      expect(r.ok).toBe(true);
+      expect(vi.getTimerCount()).toBe(0);
+      expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('timeout -> timed out; permit released only when the work settles', async () => {
