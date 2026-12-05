@@ -119,7 +119,7 @@ describe('WindowsProvider', () => {
 
     it('sleeps when delay is specified', async () => {
       await provider.captureFullscreen({ outputPath: 'C:\\test.png', delay: 3 });
-      expect(mockSleep).toHaveBeenCalledWith(3);
+      expect(mockSleep).toHaveBeenCalledWith(3, undefined);
     });
 
     it('captures the entire virtual desktop when no display is specified', async () => {
@@ -253,6 +253,23 @@ describe('WindowsProvider', () => {
       expectNoInjection(decodeScript(), outputPath, windowName);
       expect(spawnEnv().SS_WINDOW_NAME).toBe(windowName);
       expect(spawnEnv().SS_OUTPUT_PATH).toBe(outputPath);
+    });
+  });
+
+  describe('abort signal', () => {
+    it('passes signal to execFileAsync and sleep for fullscreen, window and region', async () => {
+      const signal = new AbortController().signal;
+      const provider = new WindowsProvider();
+      await provider.captureFullscreen({ outputPath: 'C:\\a.png', delay: 1, signal });
+      await provider.captureWindow({ outputPath: 'C:\\a.png', windowName: 'x', delay: 1, signal });
+      await provider.captureRegion({ outputPath: 'C:\\a.png', x: 0, y: 0, width: 1, height: 1, delay: 1, signal });
+
+      expect(mockSleep).toHaveBeenCalledTimes(3);
+      for (const call of mockSleep.mock.calls) expect(call[1]).toBe(signal);
+      expect(mockExecFile).toHaveBeenCalledTimes(3);
+      for (const call of mockExecFile.mock.calls) {
+        expect((call[2] as { signal?: AbortSignal }).signal).toBe(signal);
+      }
     });
   });
 });
