@@ -150,6 +150,34 @@ describe('createExecFileAsync', () => {
     expect(state.settled).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
     expect(removeSpy).toHaveBeenCalledWith('abort', expect.any(Function));
+    expect(child.listenerCount('close')).toBe(0);
+  });
+
+  it('detaches its close listener when it gives up waiting', async () => {
+    const { exec, child } = makeExec();
+    const ac = new AbortController();
+    const state = track(exec('tool', [], { signal: ac.signal }));
+
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(state.settled).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(child.listenerCount('close')).toBe(0);
+  });
+
+  it('an abort after the child already succeeded is a no-op', async () => {
+    const { exec, child, callback } = makeExec();
+    const ac = new AbortController();
+    const promise = exec('tool', [], { signal: ac.signal });
+    callback(null, 'out', '');
+    await expect(promise).resolves.toEqual({ stdout: 'out', stderr: '' });
+
+    ac.abort();
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    expect(child.kill).not.toHaveBeenCalled();
+    await expect(promise).resolves.toEqual({ stdout: 'out', stderr: '' });
   });
 
   it('removes its abort listener when the child succeeds', async () => {

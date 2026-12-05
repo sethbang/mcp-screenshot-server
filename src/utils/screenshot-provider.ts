@@ -51,6 +51,7 @@ export function createExecFileAsync(
     let aborted = false;
     let escalateTimer: ReturnType<typeof setTimeout> | undefined;
     let exitWaitTimer: ReturnType<typeof setTimeout> | undefined;
+    let onClose: (() => void) | undefined;
 
     const settle = (finish: () => void): void => {
       if (settled) return;
@@ -58,6 +59,7 @@ export function createExecFileAsync(
       clearTimeout(escalateTimer);
       clearTimeout(exitWaitTimer);
       signal?.removeEventListener('abort', onAbort);
+      if (onClose) child.off('close', onClose);
       finish();
     };
 
@@ -73,11 +75,11 @@ export function createExecFileAsync(
     function onAbort(): void {
       aborted = true;
       const err = abortError(signal!);
-      const rejectAborted = (): void => settle(() => reject(err));
-      child.once('close', rejectAborted);
+      onClose = (): void => settle(() => reject(err));
+      child.once('close', onClose);
       child.kill('SIGTERM');
       escalateTimer = setTimeout(() => child.kill('SIGKILL'), timing.escalateMs);
-      exitWaitTimer = setTimeout(rejectAborted, timing.exitWaitMs);
+      exitWaitTimer = setTimeout(onClose, timing.exitWaitMs);
     }
 
     signal?.addEventListener('abort', onAbort, { once: true });
