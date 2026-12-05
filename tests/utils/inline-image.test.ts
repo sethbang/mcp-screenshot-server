@@ -265,8 +265,7 @@ describe('buildInlineImage', () => {
       },
     }));
     expect(r).toEqual({ ok: false, reason: 'cancelled' });
-    await new Promise(res => setTimeout(res, 10));
-    expect(sem.available).toBe(1);
+    await vi.waitFor(() => expect(sem.available).toBe(1));
     expect(fake.sharpFn).not.toHaveBeenCalled();
   });
 
@@ -289,7 +288,12 @@ describe('buildInlineImage', () => {
 
   it('explicit undefined overrides keep the defaults', async () => {
     const fake = makeFake();
-    const r = await buildInlineImage('/x.png', { ...deps(fake), timeoutMs: undefined });
+    // Work that takes ~20 ms: only the default timeout (10 s) lets it finish.
+    const loadSharp = async () => {
+      await new Promise(res => setTimeout(res, 20));
+      return fake.sharpFn as never;
+    };
+    const r = await buildInlineImage('/x.png', { ...deps(fake), loadSharp, timeoutMs: undefined, semaphore: undefined });
     expect(r.ok).toBe(true);
   });
 

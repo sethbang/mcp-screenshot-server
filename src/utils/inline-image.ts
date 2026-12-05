@@ -42,6 +42,11 @@ export function inlineEnabledFor(tool: 'web' | 'system', policy: InlinePolicy): 
   return tool === 'web';
 }
 
+/** Drop keys whose value is undefined, so an explicit `undefined` override keeps the default. */
+function definedOnly<T extends object>(o: Partial<T>): Partial<T> {
+  return Object.fromEntries(Object.entries(o).filter(([, v]) => v !== undefined)) as Partial<T>;
+}
+
 const defaultDeps: InlineDeps = {
   loadSharp: async () => (await import('sharp')).default,
   semaphore: inlineSemaphore,
@@ -98,7 +103,7 @@ export async function buildInlineImage(
   // An explicit `undefined` override keeps the default rather than clobbering it.
   const deps: InlineDeps = {
     ...defaultDeps,
-    ...Object.fromEntries(Object.entries(overrides).filter(([, v]) => v !== undefined)),
+    ...definedOnly(overrides),
   };
   const { signal } = deps;
 
