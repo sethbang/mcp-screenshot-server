@@ -66,7 +66,7 @@ jobs:
           docker run --rm mcp-screenshot-linux-test
 
   # Real PowerShell + System.Drawing capture on a live Windows desktop session.
-  # Not (yet) a required check in the main-branch ruleset.
+  # One of the seven required checks in the main-branch ruleset.
   windows-e2e:
     name: Windows E2E
     runs-on: windows-latest

@@ -336,7 +336,6 @@ describe('LinuxProvider', () => {
       await expect(
         provider.captureWindow({ outputPath: '/tmp/a.png', windowName: 'Firefox', signal })
       ).rejects.toThrow('maim requires a window ID'); // fell back, not the xdotool error
-
     });
 
     it('still swallows a non-abort focus failure when not aborted', async () => {

@@ -5,21 +5,22 @@
  * actual JSON-RPC protocol layer — no handler extraction, no mocked McpServer.
  * This exercises tool registration, Zod schema validation, and protocol dispatch.
  *
- * Note: The take_screenshot tool calls validateUrl which blocks 127.0.0.1 by default.
- * For tests that need real Puppeteer screenshots, we test against public URLs or
- * verify that SSRF blocking works correctly through the protocol.
+ * Most tests use an in-process server over InMemoryTransport. Tests that need
+ * specific env (SCREENSHOT_INLINE, ALLOW_LOCAL) or the real build/ spawn the
+ * built server through connectBuiltServer.
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { Client } from '@modelcontextprotocol/client';
 import { InMemoryTransport } from '@modelcontextprotocol/server';
 import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { createServer } from '../../src/server.js';
 import { createTestServer } from '../helpers/test-server.js';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { connectBuiltServer } from '../helpers/built-server.js';
+import { assertBuildFresh, connectBuiltServer } from '../helpers/built-server.js';
 import { existsSync } from 'node:fs';
 import puppeteer from 'puppeteer';
 
@@ -113,15 +114,21 @@ describe('MCP protocol — take_screenshot SSRF prevention', () => {
   });
 
   it('blocks localhost through the protocol', async () => {
-    const result = await client.callTool({
-      name: 'take_screenshot',
-      arguments: { url: 'http://localhost:8080/' },
-    });
+    // ALLOW_LOCAL is read at import, so use a built server with it unset.
+    const local = await connectBuiltServer({ ALLOW_LOCAL: undefined });
+    try {
+      const result = await local.callTool({
+        name: 'take_screenshot',
+        arguments: { url: 'http://localhost:8080/' },
+      });
 
-    expect(result.isError).toBe(true);
-    const text = (result.content as any)[0]?.text;
-    expect(text).toContain('URL validation failed');
-  });
+      expect(result.isError).toBe(true);
+      const text = (result.content as any)[0]?.text;
+      expect(text).toContain('URL validation failed');
+    } finally {
+      await local.close();
+    }
+  }, 30_000);
 
   it('rejects non-http protocols through the protocol', async () => {
     const result = await client.callTool({
@@ -143,15 +150,20 @@ const hasChromium = await Promise.resolve()
   .then(() => puppeteer.executablePath())
   .then(p => existsSync(p), () => false);
 
+if (process.platform === 'linux' && !hasChromium) console.warn('[mcp-protocol e2e] Chromium not installed; skipping the inline image test');
+
 describe('MCP protocol — take_screenshot inline image', () => {
-  it.skipIf(process.platform === 'linux' && !hasChromium)('take_screenshot returns an image block', async () => {
+  it.skipIf(process.platform === 'linux' && !hasChromium)('take_screenshot returns an image block (skipped on Linux without Chromium)', async () => {
     // ALLOW_LOCAL is read at import, so the local test server needs its own
     // server process; this also runs the real sharp install from build/.
-    const web = await createTestServer();
-    // Plain temp dir: createTempTestDir() makes symlinks, which Windows refuses.
-    const outDir = await mkdtemp(join(tmpdir(), 'mcp-inline-proto-'));
-    const local = await connectBuiltServer({ ALLOW_LOCAL: 'true' });
+    let web: Awaited<ReturnType<typeof createTestServer>> | undefined;
+    let outDir: string | undefined;
+    let local: Client | undefined;
     try {
+      web = await createTestServer();
+      // Plain temp dir: createTempTestDir() makes symlinks, which Windows refuses.
+      outDir = await mkdtemp(join(tmpdir(), 'mcp-inline-proto-'));
+      local = await connectBuiltServer({ ALLOW_LOCAL: 'true' });
       const result = await local.callTool({
         name: 'take_screenshot',
         arguments: { url: `${web.url}/simple.html`, outputPath: join(outDir, 'inline.png') },
@@ -172,9 +184,9 @@ describe('MCP protocol — take_screenshot inline image', () => {
       expect(sc.inline.height).toBeGreaterThan(0);
       expect(JSON.parse(content[content.length - 1].text!)).toEqual(sc);
     } finally {
-      await local.close();
-      await web.close();
-      await rm(outDir, { recursive: true, force: true });
+      await local?.close();
+      await web?.close();
+      if (outDir) await rm(outDir, { recursive: true, force: true });
     }
   }, 45_000);
 });
@@ -183,19 +195,29 @@ describe('MCP protocol — take_system_screenshot', () => {
   it.skipIf(!['darwin', 'win32'].includes(process.platform))(
     'captures a fullscreen screenshot via the protocol on macOS and Windows',
     async () => {
-      const result = await client.callTool({
-        name: 'take_system_screenshot',
-        arguments: { mode: 'fullscreen' },
-      });
+      // Built server: SCREENSHOT_INLINE is read at import, so pin it explicitly.
+      const outDir = await mkdtemp(join(tmpdir(), 'mcp-proto-sys-'));
+      let sys: Client | undefined;
+      try {
+        sys = await connectBuiltServer({ SCREENSHOT_INLINE: 'web' });
+        const result = await sys.callTool({
+          name: 'take_system_screenshot',
+          arguments: { mode: 'fullscreen', outputPath: join(outDir, 'fullscreen.png') },
+        });
 
-      // Should succeed — writes to default output dir
-      expect(result.isError).toBeUndefined();
-      const text = (result.content as any)[0]?.text;
-      expect(text).toContain('System screenshot saved');
-      const sc = result.structuredContent as Record<string, any>;
-      expect(sc.path).toBe(text.replace('System screenshot saved: ', ''));
-      expect(sc.mode).toBe('fullscreen');
-      expect(sc.inline).toEqual({ included: false, reason: 'disabled' });
+        expect(result.isError).toBeUndefined();
+        const text = (result.content as any)[0]?.text;
+        expect(text).toContain('System screenshot saved');
+        const sc = result.structuredContent as Record<string, any>;
+        expect(sc.path).toBe(text.replace('System screenshot saved: ', ''));
+        // The server returns the realpath (macOS: /var -> /private/var).
+        expect(sc.path.startsWith(await realpath(outDir))).toBe(true);
+        expect(sc.mode).toBe('fullscreen');
+        expect(sc.inline).toEqual({ included: false, reason: 'disabled' });
+      } finally {
+        await sys?.close();
+        await rm(outDir, { recursive: true, force: true });
+      }
     },
     30_000,
   );
@@ -233,6 +255,8 @@ describe('MCP protocol — metadata and server options', () => {
     expect(instructions).toContain('SCREENSHOT_INLINE');
     expect(instructions).toContain('ALLOW_LOCAL');
     expect(instructions).toContain('SCREENSHOT_OUTPUT_DIR');
+    expect(instructions).toContain('Existing files are never overwritten');
+    expect(instructions).toContain('mode "window" needs windowName');
   });
 
   /**
@@ -241,6 +265,7 @@ describe('MCP protocol — metadata and server options', () => {
    * so it cannot exercise 2026-era cache hints.
    */
   async function rawModernRequest(method: string): Promise<Record<string, unknown>> {
+    assertBuildFresh();
     const entry = fileURLToPath(new URL('../../build/index.js', import.meta.url));
     const child = spawn(process.execPath, [entry], { stdio: ['pipe', 'pipe', 'ignore'] });
     try {
@@ -265,7 +290,10 @@ describe('MCP protocol — metadata and server options', () => {
       expect(error).toBeUndefined();
       return result;
     } finally {
-      child.kill();
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill();
+        await once(child, 'exit');
+      }
     }
   }
 
@@ -293,5 +321,39 @@ describe('MCP protocol — metadata and server options', () => {
     });
     expect(result.isError).toBe(true);
     expect((result.content as Array<{ text: string }>)[0].text).toMatch(/maximum of 64 elements/);
+  });
+
+  // Probed: the SDK counts every key, top-level and nested. The cap is 64, so
+  // with mode, region, outputPath and the 4 region coordinates, 57 extras fit.
+  it('maxToolInputElements accepts a payload at the cap and rejects one more', async () => {
+    const outDir = await mkdtemp(join(tmpdir(), 'mcp-proto-cap-'));
+    try {
+      const call = (extras: number) => {
+        const region: Record<string, number> = { x: 0, y: 0, width: 10, height: 10 };
+        for (let i = 0; i < extras; i++) region[`extra${i}`] = i;
+        return client.callTool({
+          name: 'take_system_screenshot',
+          arguments: { mode: 'region', region, outputPath: join(outDir, 'cap.png') },
+        });
+      };
+      const textOf = (r: Awaited<ReturnType<typeof call>>) =>
+        (r.content as Array<{ text?: string }>).map(c => c.text ?? '').join('\n');
+
+      // The accepted call may still fail later (e.g. capture permissions);
+      // only the cap message matters.
+      expect(textOf(await call(57))).not.toMatch(/maximum of 64 elements/);
+      expect(textOf(await call(58))).toMatch(/maximum of 64 elements/);
+    } finally {
+      await rm(outDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('region mode without region is a tool error through the protocol', async () => {
+    const result = await client.callTool({
+      name: 'take_system_screenshot',
+      arguments: { mode: 'region' },
+    });
+    expect(result.isError).toBe(true);
+    expect((result.content as Array<{ text: string }>)[0].text).toContain('Region mode requires region coordinates');
   });
 });

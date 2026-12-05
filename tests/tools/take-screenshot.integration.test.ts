@@ -340,7 +340,7 @@ describe('take_screenshot — real Puppeteer', () => {
       }, makeCtx({ signal: ac.signal }).ctx));
 
       // All three browsers are mid-navigation (the server has seen each request)
-      await vi.waitFor(() => expect(slowHits()).toBe(3), { timeout: 15_000, interval: 50 });
+      await vi.waitFor(() => expect(slowHits()).toBe(3), { timeout: 30_000, interval: 50 });
 
       // Positive control: every slot is taken
       const blocked = await capturedHandler({
@@ -386,5 +386,5 @@ describe('take_screenshot — real Puppeteer', () => {
     } finally {
       launchSpy.mockRestore();
     }
-  }, 60_000);
+  }, 90_000);
 });

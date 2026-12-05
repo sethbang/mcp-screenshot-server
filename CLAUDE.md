@@ -89,4 +89,4 @@ Unit tests use full dependency injection — **no real network, filesystem, or s
 
 ### Windows e2e in CI
 
-The `Windows E2E` CI job runs `npm run test:e2e` on `windows-latest`, which has a live desktop session. `tests/tools/take-system-screenshot-windows.e2e.test.ts` exercises real PowerShell capture (fullscreen, region, window) and runs PowerShell-injection payloads through the real parser. That file includes a positive control proving the payload executes under the old escaping. There is no local equivalent on macOS; the job is not a required check.
+The `Windows E2E` CI job runs `npm run test:e2e` on `windows-latest`, which has a live desktop session. `tests/tools/take-system-screenshot-windows.e2e.test.ts` exercises real PowerShell capture (fullscreen, region, window) and runs PowerShell-injection payloads through the real parser. That file includes a positive control proving the payload executes under the old escaping. There is no local equivalent on macOS; it is one of the seven required checks on `main`.

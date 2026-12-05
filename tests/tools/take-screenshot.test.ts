@@ -385,7 +385,10 @@ describe('take-screenshot', () => {
       expect(result.isError).toBe(true);
       expect(result.content[0].text).toContain('iframe.example');
       expect(mockCommitOutput).not.toHaveBeenCalled();
+      // The file that gets discarded is the one the screenshot was written to
+      expect(mockPage.screenshot).toHaveBeenCalledWith(expect.objectContaining({ path: TMP }));
       expect(mockUnlink).toHaveBeenCalledWith(TMP);
+      expect(mockUnlink.mock.invocationCallOrder[0]).toBeGreaterThan(mockPage.screenshot.mock.invocationCallOrder[0]);
       expect(mockUnlink).not.toHaveBeenCalledWith(DEST);
     });
 
