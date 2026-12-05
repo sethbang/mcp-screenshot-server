@@ -33,7 +33,8 @@ vi.mock('../../src/config/index.js', async (importActual) => ({
 
 // Pass-through wrapper over the real execFile. When a test sets currentAbort,
 // the first PowerShell capture spawn (-EncodedCommand) records itself and aborts
-// 300 ms later, so a cancel provably lands while the capture child is running.
+// 100 ms later. PowerShell startup plus Add-Type takes far longer than that and
+// the child exists from the spawn, so a cancel provably lands while it is running.
 let currentAbort: AbortController | undefined;
 let captureSpawned = false;
 vi.mock('child_process', async (importActual) => {
@@ -44,7 +45,7 @@ vi.mock('child_process', async (importActual) => {
       captureSpawned = true;
       const ac = currentAbort;
       currentAbort = undefined;
-      setTimeout(() => ac.abort(), 300);
+      setTimeout(() => ac.abort(), 100);
     }
     return actual.execFile(...a);
   }) as typeof actual.execFile;

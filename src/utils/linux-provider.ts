@@ -232,18 +232,23 @@ export class LinuxProvider implements ScreenshotProvider {
       if (signal?.aborted) throw err;
       const e = err as { code?: unknown; stderr?: unknown; message?: string };
       if (e.code === 'ENOENT') throw await notInstalled();
-      // xdotool search exits 1 when nothing matches.
-      if (e.code !== 1) {
-        const stderr = typeof e.stderr === 'string' ? e.stderr.trim() : '';
+      // xdotool search exits 1 both for "no match" (empty stderr) and for
+      // failures such as "Can't open display" (stderr set); anything else is
+      // also a lookup failure.
+      const stderr = typeof e.stderr === 'string' ? e.stderr.trim() : '';
+      if (!(e.code === 1 && stderr === '')) {
         const detail = stderr || e.message || String(err);
         throw new Error(
           `Window lookup failed for "${name}": ${detail}. ` +
-          'This is expected on Wayland sessions, where xdotool cannot see native windows. ' +
-          'Pass windowId instead.'
+          'This is expected on Wayland sessions, where xdotool cannot see native windows; ' +
+          'use fullscreen or region mode there. On X11, pass windowId instead.'
         );
       }
     }
-    throw new Error(`Window not found: ${name}`);
+    const waylandHint = process.env.XDG_SESSION_TYPE === 'wayland'
+      ? ' (on Wayland, xdotool cannot see native Wayland windows; use fullscreen or region mode)'
+      : '';
+    throw new Error(`Window not found: ${name}${waylandHint}`);
   }
 
   /**

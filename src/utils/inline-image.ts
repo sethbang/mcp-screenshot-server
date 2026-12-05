@@ -48,7 +48,13 @@ function definedOnly<T extends object>(o: Partial<T>): Partial<T> {
 }
 
 const defaultDeps: InlineDeps = {
-  loadSharp: async () => (await import('sharp')).default,
+  loadSharp: async () => {
+    const sharp = (await import('sharp')).default;
+    // libvips otherwise keeps up to 20 input files open, which can block
+    // deleting or moving the saved screenshot on Windows.
+    sharp.cache({ files: 0 });
+    return sharp;
+  },
   semaphore: inlineSemaphore,
   timeoutMs: INLINE_TIMEOUT_MS,
 };

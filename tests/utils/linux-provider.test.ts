@@ -206,10 +206,14 @@ describe('LinuxProvider', () => {
       },
     );
 
-    it('xdotool failing for another reason rejects with the lookup-failed error naming windowId', async () => {
+    it('real xdotool "Can\'t open display" (exit 1 with stderr) is a lookup failure, not a no-match', async () => {
       mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
       mockExecFile.mockRejectedValueOnce(
-        Object.assign(new Error('Command failed'), { code: 2, stdout: '', stderr: "Can't open display\n" }),
+        Object.assign(new Error('Command failed'), {
+          code: 1,
+          stdout: '',
+          stderr: "Error: Can't open display: (null)\nFailed creating new xdo instance\n",
+        }),
       );
 
       const err = await provider
@@ -217,8 +221,62 @@ describe('LinuxProvider', () => {
         .catch((e: Error) => e);
       expect((err as Error).message).toContain('Window lookup failed for "Foo"');
       expect((err as Error).message).toContain("Can't open display");
-      expect((err as Error).message).toContain('Pass windowId instead');
+      expect((err as Error).message).toContain('This is expected on Wayland sessions');
+      expect((err as Error).message).toContain('use fullscreen or region mode there');
+      expect((err as Error).message).toContain('On X11, pass windowId instead.');
       expect(mockExecFile).toHaveBeenCalledTimes(1);
+    });
+
+    it('xdotool exiting with another code (2) is a lookup failure', async () => {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockRejectedValueOnce(
+        Object.assign(new Error('Command failed'), { code: 2, stdout: '', stderr: 'bad usage\n' }),
+      );
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+      ).rejects.toThrow('Window lookup failed for "Foo": bad usage.');
+    });
+
+    it('exit 1 with whitespace-only stderr is a no-match', async () => {
+      mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+      mockExecFile.mockRejectedValueOnce(
+        Object.assign(new Error('Command failed'), { code: 1, stdout: '', stderr: ' \n' }),
+      );
+
+      await expect(
+        provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+      ).rejects.toThrow(/^Window not found: Foo$/);
+    });
+
+    it('no-match on Wayland appends the fullscreen/region hint', async () => {
+      vi.stubEnv('XDG_SESSION_TYPE', 'wayland');
+      try {
+        mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+        mockExecFile.mockRejectedValueOnce(Object.assign(new Error('Command failed'), { code: 1, stdout: '' }));
+
+        await expect(
+          provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+        ).rejects.toThrow(
+          'Window not found: Foo (on Wayland, xdotool cannot see native Wayland windows; use fullscreen or region mode)',
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('no-match off Wayland keeps the plain message', async () => {
+      vi.stubEnv('XDG_SESSION_TYPE', 'x11');
+      try {
+        mockCommandExists.mockImplementation(async (cmd) => cmd === 'maim' || cmd === 'xdotool');
+        mockExecFile.mockRejectedValueOnce(Object.assign(new Error('Command failed'), { code: 1, stdout: '' }));
+
+        await expect(
+          provider.captureWindow({ outputPath: '/tmp/test.png', windowName: 'Foo' }),
+        ).rejects.toThrow(/^Window not found: Foo$/);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     it('lookup failure without stderr falls back to the error message', async () => {
